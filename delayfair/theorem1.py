@@ -1,0 +1,284 @@
+"""Theorem 1 (strengthened): exact delay-aware guarantee lambda*(T).
+
+Contents
+  rank_f            laminar rank f(R) (vectorised over many sets R)
+  phi_T, kappa      Phi_T(S) and the T-independent delay loss kappa(S),
+                    Phi_T(S) = T f(S) - kappa(S)    (Theorem 1*, part (b))
+  solve_lp          the LP of Theorem 1 (i), with an optional warm start
+                    (replanning at source time s0 with already committed volumes)
+  cut_bruteforce    min over all S of Phi_T(S)/Dhat(S)       (Theorem 1 (ii))
+  dinkelbach_mincut exact lambda* and the maximal bottleneck set S* with at most |J|
+                    max-flow computations on the time-expanded network (Theorem 1*, (d))
+  leximin           lexicographically max-min satisfaction vector (progressive filling)
+"""
+from __future__ import annotations
+
+import itertools
+
+import networkx as nx
+import numpy as np
+from scipy.optimize import linprog
+from scipy.sparse import coo_matrix
+
+TOL = 1e-9
+
+
+# ---------------------------------------------------------------- laminar rank
+def rank_f(net, R):
+    """f(R) for a boolean array R of shape (J,) or (n, J). Returns scalar or (n,)."""
+    R = np.asarray(R, dtype=bool)
+    single = R.ndim == 1
+    R2 = R[None, :] if single else R
+    n = R2.shape[0]
+    fe = np.zeros((net.E, n))
+    term_user = {e: j for j, e in enumerate(net.user_edge)}
+    for e in net.post_order:
+        if net.terminal[e]:
+            fe[e] = np.where(R2[:, term_user[e]], net.chat[e], 0.0)
+        else:
+            s = fe[net.children_edges[e]].sum(axis=0)
+            fe[e] = np.minimum(net.chat[e], s)
+    out = fe[net.root_edges].sum(axis=0)
+    return float(out[0]) if single else out
+
+
+def layers(net, T, s0=0.0):
+    """Breakpoints s0 = vt_0 < vt_1 < ... < vt_M of distinct deadlines > s0,
+    lengths ell_m and activity matrix A[m, j] = (theta_j >= vt_m)."""
+    th = net.theta(T)
+    vt = np.sort(th[th > s0 + TOL])
+    if len(vt):   # merge deadlines that differ only by round-off
+        keep = np.concatenate([[True], np.diff(vt) > 1e-9 * max(1.0, abs(T))])
+        vt = vt[keep]
+    bounds = np.concatenate([[s0], vt])
+    ell = np.diff(bounds)
+    A = th[None, :] >= vt[:, None] - TOL
+    return bounds, ell, A
+
+
+def phi_T(net, T, S):
+    """Phi_T(S) = sum_m ell_m f(S cap A_m); S boolean (J,) or (n,J)."""
+    S = np.asarray(S, dtype=bool)
+    single = S.ndim == 1
+    S2 = S[None, :] if single else S
+    _, ell, A = layers(net, T)
+    out = np.zeros(S2.shape[0])
+    for m in range(len(ell)):
+        out += ell[m] * rank_f(net, S2 & A[m][None, :])
+    return float(out[0]) if single else out
+
+
+def kappa(net, S):
+    """kappa(S) = int_0^inf [f(S) - f(S cap {tau_j <= u})] du  (T-independent)."""
+    S = np.asarray(S, dtype=bool)
+    single = S.ndim == 1
+    S2 = S[None, :] if single else S
+    u = np.unique(np.concatenate([[0.0], net.tau]))
+    fS = rank_f(net, S2)
+    out = np.zeros(S2.shape[0])
+    for k in range(len(u) - 1):
+        sub = S2 & (net.tau <= u[k] + TOL)[None, :]
+        out += (u[k + 1] - u[k]) * (fS - rank_f(net, sub))
+    return float(out[0]) if single else out
+
+
+def all_subsets(J):
+    """Boolean matrix of all 2^J - 1 non-empty subsets."""
+    idx = np.arange(1, 2 ** J)
+    return ((idx[:, None] >> np.arange(J)[None, :]) & 1).astype(bool)
+
+
+def cut_bruteforce(net, T, return_set=False):
+    """min{1, min_S Phi_T(S)/Dhat(S)} by enumeration (small J only)."""
+    if np.any(net.tau >= T):
+        return (0.0, None) if return_set else 0.0
+    S = all_subsets(net.J)
+    ratio = phi_T(net, T, S) / (S @ net.Dhat)
+    k = int(np.argmin(ratio))
+    val = min(1.0, float(ratio[k]))
+    return (val, S[k]) if return_set else val
+
+
+# ---------------------------------------------------------------- LP (Theorem 1 (i))
+def solve_lp(net, T, s0=0.0, committed=None, lower=None, objective="maxmin",
+             target=None, cap_one=True):
+    """LP of Theorem 1 (i) in source time.
+
+    Variables y[j, m] >= 0 (source-unit volume sent to j during I_m, only j in A_m)
+    and lambda.  Constraints
+        sum_m y[j,m] + w_j >= lambda * Dhat_j       (j free)
+        sum_m y[j,m] + w_j >= lower_j  * Dhat_j     (j with a fixed level, if `lower`)
+        sum_{j in J(e) cap A_m} y[j,m] <= chat_e * ell_m
+    Warm start: the window is [s0, theta_j] and w_j (source units) were already
+    committed before s0 (paper 1b, "frozen past").  objective="maxmin" maximises
+    lambda; objective="user" maximises the volume of user `target` (lambda fixed by
+    `lower`).  Returns dict with lam, y (J x M), bounds, ell, rates.
+    """
+    J = net.J
+    w = np.zeros(J) if committed is None else np.asarray(committed, float)
+    bounds, ell, A = layers(net, T, s0)
+    M = len(ell)
+    fin = np.isfinite(net.chat)
+    sc = float(net.chat[fin].max())          # rate scale (well-conditioned LP)
+    var = {}
+    for m in range(M):
+        for j in range(J):
+            if A[m, j]:
+                var[(j, m)] = len(var)
+    nv = len(var) + 1
+    il = nv - 1
+    rows, cols, vals, rhs = [], [], [], []
+    r = 0
+    fixed = {} if lower is None else dict(lower)
+    # demand rows (normalised by Dhat_j): lambda - sum_m (ell_m sc / Dhat_j) x_jm <= w_j/Dhat_j
+    for j in range(J):
+        for m in range(M):
+            if (j, m) in var:
+                rows.append(r); cols.append(var[(j, m)]); vals.append(-ell[m] * sc / net.Dhat[j])
+        if j in fixed:
+            rhs.append(w[j] / net.Dhat[j] - fixed[j])
+        else:
+            rows.append(r); cols.append(il); vals.append(1.0)
+            rhs.append(w[j] / net.Dhat[j])
+        r += 1
+    # capacity rows in scaled RATES: sum_{j in J(e) cap A_m} x_jm <= chat_e / sc
+    for e in range(net.E):
+        if not fin[e]:
+            continue
+        Ue = np.nonzero(net.B[e])[0]
+        for m in range(M):
+            ks = [var[(j, m)] for j in Ue if (j, m) in var]
+            if not ks:
+                continue
+            for k in ks:
+                rows.append(r); cols.append(k); vals.append(1.0)
+            rhs.append(net.chat[e] / sc)
+            r += 1
+    Aub = coo_matrix((vals, (rows, cols)), shape=(r, nv)).tocsr()
+    c = np.zeros(nv)
+    if objective == "maxmin":
+        c[il] = -1.0
+    else:
+        for m in range(M):
+            if (target, m) in var:
+                c[var[(target, m)]] = -ell[m] * sc / net.Dhat[target]
+    lam_ub = 1.0 if cap_one else None
+    bnds = [(0, None)] * (nv - 1) + [(0, lam_ub)]
+    res = linprog(c, A_ub=Aub, b_ub=np.array(rhs), bounds=bnds, method="highs")
+    if res.status != 0:
+        return {"status": res.status, "lam": np.nan if objective == "maxmin" else -np.inf,
+                "obj": -np.inf}
+    rates = np.zeros((J, M))
+    for (j, m), k in var.items():
+        rates[j, m] = res.x[k] * sc
+    y = rates * ell[None, :]
+    obj = -res.fun if objective == "maxmin" else -res.fun * net.Dhat[target]
+    return {"status": 0, "lam": float(res.x[il]), "y": y, "bounds": bounds, "ell": ell,
+            "rates": rates, "A": A, "obj": obj}
+
+
+def lambda_star(net, T, **kw):
+    """lambda*(T) via the LP (0 if some tau_j >= T, Theorem 1 (iv))."""
+    if np.any(net.tau >= T - TOL):
+        return 0.0
+    return solve_lp(net, T, **kw)["lam"]
+
+
+# ---------------------------------------------------------------- min-cut / Dinkelbach
+def _expanded_graph(net, T, lam):
+    """Time-expanded network N_T of Lemma 4 with sink arcs lam * Dhat_j."""
+    bounds, ell, A = layers(net, T)
+    G = nx.DiGraph()
+    M = len(ell)
+    for m in range(M):
+        G.add_edge("s", ("r", m))                       # infinite
+        for e in range(net.E):
+            p = net.edge_parent[e]
+            tail = ("r", m) if p < 0 else ("n", p, m)
+            if np.isfinite(net.chat[e]):
+                G.add_edge(tail, ("n", e, m), capacity=net.chat[e] * ell[m])
+            else:
+                G.add_edge(tail, ("n", e, m))
+        for j in range(net.J):
+            if A[m, j]:
+                G.add_edge(("n", net.user_edge[j], m), ("u", j))   # infinite
+    for j in range(net.J):
+        G.add_edge(("u", j), "t", capacity=lam * net.Dhat[j])
+    return G
+
+
+def min_g(net, T, lam):
+    """h(lam) = min_S [Phi_T(S) - lam Dhat(S)] and the MAXIMAL minimiser S."""
+    G = _expanded_graph(net, T, lam)
+    cut, (src_side, _) = nx.minimum_cut(G, "s", "t",
+                                        flow_func=nx.algorithms.flow.boykov_kolmogorov)
+    S = np.array([("u", j) not in src_side for j in range(net.J)])
+    # the partition returned by networkx has the minimal source side => S maximal
+    return cut - lam * net.Dhat.sum(), S
+
+
+def dinkelbach_mincut(net, T, rtol=1e-11):
+    """Exact lambda* (uncapped ratio and capped value), the maximal bottleneck set S*
+    and the number of max-flow calls (Theorem 1*, part (d): at most |J|)."""
+    if np.any(net.tau >= T - TOL):
+        return {"lam": 0.0, "ratio": 0.0, "S": None, "iters": 0}
+    S = np.ones(net.J, dtype=bool)
+    lam = phi_T(net, T, S) / net.Dhat.sum()
+    it = 0
+    chain = [int(S.sum())]
+    while True:
+        it += 1
+        h, Snew = min_g(net, T, lam)
+        scale = max(1.0, lam * net.Dhat.sum())
+        if h >= -rtol * scale or not Snew.any():
+            break
+        lam_new = phi_T(net, T, Snew) / net.Dhat[Snew].sum()
+        if lam_new >= lam * (1 - 1e-12):   # no strict decrease: round-off level, stop
+            break
+        lam = lam_new
+        S = Snew
+        chain.append(int(S.sum()))
+        if it > net.J + 2:
+            raise RuntimeError("Dinkelbach did not terminate within |J|+2 steps")
+    # maximal minimiser at the final lambda
+    _, Smax = min_g(net, T, lam)
+    if not Smax.any():
+        Smax = S
+    return {"lam": min(1.0, lam), "ratio": lam, "S": Smax, "iters": it, "chain": chain}
+
+
+# ---------------------------------------------------------------- leximin
+def leximin(net, T, tol=1e-7):
+    """Lexicographically max-min satisfaction levels (source-unit volume / Dhat).
+    Progressive filling: raise the common level of the free users, then freeze
+    the users that cannot be increased any further.  Returns (levels, rounds)."""
+    J = net.J
+    level = {}
+    rounds = []
+    while len(level) < J:
+        res = solve_lp(net, T, lower=level)
+        t = res["lam"]
+        free = [j for j in range(J) if j not in level]
+        blocked = []
+        if t >= 1 - tol:
+            blocked = free
+        else:
+            trial = dict(level)
+            for j in free:
+                trial[j] = t
+            for j in free:
+                trial_j = dict(trial)
+                del trial_j[j]
+                r = solve_lp(net, T, lower=trial_j, objective="user", target=j,
+                             cap_one=False)
+                # r["obj"] is the max volume of j; compare with t * Dhat_j
+                lam_cons = r.get("lam", 0)
+                vol = r["obj"] if r["status"] == 0 else 0.0
+                if vol <= t * net.Dhat[j] * (1 + tol) + tol:
+                    blocked.append(j)
+            if not blocked:  # numerical safety
+                blocked = free
+        for j in blocked:
+            level[j] = min(1.0, t)
+        rounds.append((t, sorted(blocked)))
+    return np.array([level[j] for j in range(J)]), rounds

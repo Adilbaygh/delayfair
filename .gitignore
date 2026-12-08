@@ -1,0 +1,35 @@
+# --- Python muhiti va keshlar ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# --- Maqola, hisobot va qoralama fayllar (GitHub'ga yuklanmaydi) ---
+paper/
+report/
+template/
+Arxiv/
+*.docx
+*.doc
+*.pdf
+*.tex
+*.zip
+check_theorem*.py
+
+# --- PDF / Word yig'ish skriptlari ---
+scripts/paper_figures.py
+scripts/make_report.py
+
+# --- Ishchi natijalar (run_all.ps1 qayta hisoblaydi) ---
+results/
+figures/
+data/gaj_synthetic/
+
+# --- Tizim fayllari ---
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
