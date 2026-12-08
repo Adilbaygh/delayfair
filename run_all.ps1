@@ -9,7 +9,7 @@ if (-not (Test-Path $py)) {
     python -m venv .venv
     & $py -m pip install --upgrade pip
     if (Test-Path "requirements-lock.txt") {
-        & $py -m pip install -r requirements-lock.txt   # pinned versions (paper, v1.2.3)
+        & $py -m pip install -r requirements-lock.txt   # pinned versions (paper, v1.2.4)
     } else {
         & $py -m pip install -r requirements.txt
     }
@@ -28,5 +28,6 @@ Invoke-Step "2. 300 ta tasodifiy daraxtda tekshiruv"   @("scripts\verify_random.
 Invoke-Step "3. Reprezentativ tarmoq (jadval, rasm)"   @("scripts\network_study.py")
 Invoke-Step "4. Hisoblash vaqti va rho aniqligi"       @("scripts\scaling_and_tightness.py")
 Invoke-Step "5. Taqriz va audit izohlarini tekshirish"  @("scripts\review_checks.py")
+Invoke-Step "6. Maqola rasmlari 1-4 (paper\)"          @("scripts\paper_figures.py")
 
-Write-Host "Hammasi tayyor: natijalar results\ va figures\ papkalarida"
+Write-Host "Hammasi tayyor: natijalar results\, figures\ va paper\ papkalarida"

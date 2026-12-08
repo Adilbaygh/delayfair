@@ -293,9 +293,11 @@ def min_g(net, T, lam):
 
 
 def _phi_exact(net, T, S):
-    """Phi_T(S) in exact rational arithmetic for the floating-point data (chat, ell);
-    None if an infinite capacity enters the value.  Used for the upper end of the
-    interval of Algorithm 1, so that no small term is lost in the laminar recursion."""
+    """Phi_T(S) in exact rational arithmetic for the floating-point data (chat, ell).
+    An infinite capacity is kept as the exact symbol oo (None below): oo + x = oo and
+    min(c, oo) = c; the result is math.inf only if an unbounded path reaches the root.
+    Used for the upper end of the interval of Algorithm 1, so that no small term is
+    lost in the laminar recursion."""
     S = np.asarray(S, dtype=bool)
     bounds, _, A = layers(net, T)
     vt = [Fraction(float(b)) for b in bounds]
@@ -306,27 +308,29 @@ def _phi_exact(net, T, S):
         R = S & A[m]
         if not R.any():
             continue
-        fe = [Fraction(0)] * net.E
+        fe = [Fraction(0)] * net.E          # None stands for an infinite value
         for e in net.post_order:
             if net.terminal[e]:
                 v = cap[e] if R[term_user[e]] else Fraction(0)
-                if v is None:
-                    return None
             else:
-                v = sum((fe[c] for c in net.children_edges[e]), Fraction(0))
-                if cap[e] is not None and cap[e] < v:
+                ch = [fe[c] for c in net.children_edges[e]]
+                v = None if any(x is None for x in ch) else sum(ch, Fraction(0))
+                if cap[e] is not None and (v is None or cap[e] < v):
                     v = cap[e]
             fe[e] = v
-        total += (vt[m + 1] - vt[m]) * sum((fe[e] for e in net.root_edges), Fraction(0))
+        top = [fe[e] for e in net.root_edges]
+        if any(x is None for x in top):
+            return math.inf
+        total += (vt[m + 1] - vt[m]) * sum(top, Fraction(0))
     return total
 
 
 def _ratio(net, T, S):
-    """Phi_T(S)/Dhat(S), evaluated exactly and rounded to the nearest float (the
-    caller widens it by RND); falls back to floating point if a capacity is infinite."""
+    """Phi_T(S)/Dhat(S), evaluated exactly (infinite capacities included) and rounded
+    to the nearest float; the caller widens it by RND."""
     num = _phi_exact(net, T, S)
-    if num is None:
-        return phi_T(net, T, S) / net.Dhat[S].sum()
+    if num == math.inf:
+        return math.inf
     den = sum((Fraction(float(d)) for d in net.Dhat[S]), Fraction(0))
     return float(num / den)
 

@@ -36,9 +36,9 @@ python scripts/scaling_and_tightness.py
 ```
 
 Ёки ҳаммасини бир буйруқ билан: `powershell -ExecutionPolicy Bypass -File .\run_all.ps1`
-(тестлар, 300 та дарахт, тармоқ, вақт, тақриз текширувлари; seed 20261208 ва 77).
+(тестлар, 300 та дарахт, тармоқ, вақт, тақриз текширувлари, мақола расмлари 1–4; seed 20261208 ва 77).
 
-Текширилган муҳит (v1.2.3): Python 3.13.5, numpy 2.5.5, scipy 1.18.1 (HiGHS 1.12.0),
+Текширилган муҳит (v1.2.4): Python 3.13.5, numpy 2.5.5, scipy 1.18.1 (HiGHS 1.12.0),
 networkx 3.7, pandas 3.1.2, matplotlib 3.11.2, pytest 9.2.0; Windows 10 (x64, AMD).
 Аниқ версиялар: `requirements-lock.txt` (`pip install -r requirements-lock.txt`).
 
@@ -60,10 +60,11 @@ networkx 3.7, pandas 3.1.2, matplotlib 3.11.2, pytest 9.2.0; Windows 10 (x64, AM
 | 1.2.0 | силжитиш олиб ташланди; қолдиқ графда манбадан етиб бориш (энг катта минимизатор) | `test_review_counterexamples` |
 | 1.2.1 | тўхташ — қондириш улушидаги интервал (абсолют 1e-13 ҳажм чегараси D̂=(1e-14,1) да 0.9 ни қабул қиларди) | `test_absolute_floor_counterexample`, `test_tiny_demand_with_tiny_capacity`, `test_near_tie_below_resolution_gives_eps_bottleneck_set` |
 | 1.2.2 | вақтлар аниқ таққосланади (T−τ=2^-31 ойнаси 1e-9 чегарада йўқоларди); қуйи чегара — сиғимларга мослаб масштабланган жадвалдан, толерантликсиз; ҳар икки учга ϱ=1e-13 яхлитлаш захираси | `test_short_positive_window_is_kept`, `test_schedule_lower_bound_has_no_feasibility_tolerance`, `test_interval_ordered_on_random_trees` |
+| 1.2.3 | Φ_T(S)/D̂(S) нисбати аниқ рационал арифметикада, жадвал юклари `math.fsum` билан (2000 та 1e-16 терминалли занжирда майда қўшилувчилар йўқолиб, интервал 1 ни қамрамасди) | `test_many_tiny_terminals_on_a_chain` |
+| 1.2.4 | чексиз сиғимлар ҳам аниқ нисбатда аниқ белги сифатида (float'га қайтиш йўқ); `scripts/paper_figures.py` репозиторийда ва `run_all.ps1` да | `test_infinite_terminal_capacity_exact_ratio` |
 
 Интервал сонли: қуйи учи барча сиғимларни қаноатлантирувчи аниқ жадвалдан, юқори учи аниқ тўплам нисбатидан
 олинади; яхлитлаш ϱ билан қопланади, қатъий қамров учун йўналтирилган яхлитлаш (interval arithmetic) керак.
-| 1.2.3 | Φ_T(S)/D̂(S) нисбати аниқ рационал арифметикада, жадвал юклари `math.fsum` билан (2000 та 1e-16 терминалли занжирда майда қўшилувчилар йўқолиб, интервал 1 ни қамрамасди) | `test_many_tiny_terminals_on_a_chain` |
 
 ## English summary
 
@@ -76,9 +77,14 @@ delay and the max-min fair allocation.
   (on other systems: `pip install -r requirements-lock.txt`, then `python -m pytest -q tests`,
   `python scripts/verify_random.py 300`, `python scripts/network_study.py`,
   `python scripts/scaling_and_tightness.py`, `python scripts/review_checks.py`).
-* English figures of the paper: `python scripts/paper_figures.py` (from `results/*.csv`, written to `paper/`).
+* Figures 1–4 of the paper: `python scripts/paper_figures.py` (last step of `run_all.ps1`; reads
+  `results/*.csv` and `results/review_checks.json`, writes `fig_gap`, `fig_lambda`, `fig_price`,
+  `fig_volumes` as .pdf and .eps to `paper/`).
 * Algorithm 1 (`dinkelbach_mincut`) returns a numerically checked interval `[lower, upper]` of
   width ≤ 1e-12 in satisfaction units: the lower end from an explicit schedule scaled to satisfy every
   capacity, the upper end from an explicit set ratio evaluated in exact rational arithmetic; both are
   widened by 1e-13. Rigorous containment would need directed-rounding interval arithmetic.
+* The field `certified` in the code and in the CSV files (`dink_certified`) means only that this
+  floating-point interval closed to the tolerance (width ≤ 1e-12); it is not a rigorous certificate.
+  In the paper such intervals are called "closed", otherwise "unresolved".
 * The representative network in `data/gaj_representative/` is synthetic (design norms), not measured.

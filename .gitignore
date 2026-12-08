@@ -19,7 +19,6 @@ Arxiv/
 check_theorem*.py
 
 # --- PDF / Word yig'ish skriptlari ---
-scripts/paper_figures.py
 scripts/make_report.py
 
 # --- Ishchi natijalar (run_all.ps1 qayta hisoblaydi) ---

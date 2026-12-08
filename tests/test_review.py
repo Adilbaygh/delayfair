@@ -273,3 +273,21 @@ def test_many_tiny_terminals_on_a_chain():
     dk = dinkelbach_mincut(net, 1.0)
     assert dk["certified"] and dk["lower"] <= 1.0 <= dk["upper"]
     assert dk["lam"] == 1.0
+
+
+def test_infinite_terminal_capacity_exact_ratio():
+    """Terminal capacities may be infinite; the exact set ratio keeps them as an
+    exact symbol (min with a finite ancestor), so no floating-point fallback occurs."""
+    from fractions import Fraction
+    from delayfair.theorem1 import _phi_exact, _ratio
+    net = star(1.0, [math.inf, math.inf, 0.1], [1.0, 2.0, 0.1])
+    S = np.ones(3, dtype=bool)
+    assert _phi_exact(net, 1.0, S) == Fraction(1)
+    assert _ratio(net, 1.0, S) == float(Fraction(1) / (Fraction(3) + Fraction(0.1)))
+    dk = dinkelbach_mincut(net, 1.0)
+    lp = solve_lp(net, 1.0)
+    assert dk["certified"] and dk["lower"] <= lp["lam"] <= dk["upper"]
+    # an unbounded path to the root gives an infinite ratio
+    net2 = star(math.inf, [math.inf, 1.0], [1.0, 1.0])
+    assert _phi_exact(net2, 1.0, np.array([True, False])) == math.inf
+    assert _ratio(net2, 1.0, np.array([True, False])) == math.inf
