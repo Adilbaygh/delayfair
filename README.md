@@ -35,7 +35,12 @@ python scripts/network_study.py
 python scripts/scaling_and_tightness.py
 ```
 
-Python 3.13, numpy 2.3, scipy 1.17 (HiGHS), networkx 3.6, pandas 2.3, matplotlib 3.10.
+Ёки ҳаммасини бир буйруқ билан: `powershell -ExecutionPolicy Bypass -File .\run_all.ps1`
+(тестлар, 300 та дарахт, тармоқ, вақт, тақриз текширувлари; seed 20261208 ва 77).
+
+Текширилган муҳит (v1.2.0): Python 3.13.5, numpy 2.5.5, scipy 1.18.1 (HiGHS 1.12.0),
+networkx 3.7, pandas 3.1.2, matplotlib 3.11.2, pytest 9.2.0; Windows 10 (x64, AMD).
+Аниқ версиялар: `requirements-lock.txt` (`pip install -r requirements-lock.txt`).
 
 ## Маълумотлар
 

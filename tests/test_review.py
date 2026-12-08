@@ -98,3 +98,44 @@ def test_geometric_family_log_sharpness(R, n):
     assert lam == pytest.approx(0.5) and b["Lambda_up"] == pytest.approx(0.5)
     assert lam / b["Lambda_low"] == pytest.approx(rho_n)
     assert b["rho_log"] == pytest.approx(1 + math.log(R))
+
+
+# ------------------------------------------------- pre-submission review (2026-12-08)
+def two_users(caps, demands):
+    return star(2.0, caps, demands)
+
+
+@pytest.mark.parametrize("caps,demands,lam,Sstar", [
+    ([1e-11, 0.9], [1e-10, 1.0], 0.1, [True, False]),      # former result 0.9 (!)
+    ([0.5, 0.5 + 2e-10], [1.0, 1.0], 0.5, [True, False]),  # near tie
+    ([0.5, 0.5], [1.0, 1.0], 0.5, [True, True]),           # exact tie
+])
+def test_review_counterexamples(caps, demands, lam, Sstar):
+    dk = dinkelbach_mincut(two_users(caps, demands), 1.0)
+    assert dk["lam"] == pytest.approx(lam, rel=1e-12)
+    assert dk["S"].tolist() == Sstar and dk["certified"]
+
+
+def test_demands_spanning_many_orders():
+    """Demands log-uniform over 10 orders of magnitude: Algorithm 1 = exhaustive
+    minimum, its S* = union of the exhaustive minimisers, at most |J| max-flows."""
+    rng = random.Random(11)
+    n_cases = 0
+    for _ in range(80):
+        net = random_tree(rng.randint(4, 12), rng, head=True, dt=0.05)
+        if not 2 <= net.J <= 9:
+            continue
+        n_cases += 1
+        D = np.array([10 ** rng.uniform(-8, 2) for _ in range(net.J)])
+        net = net.copy_with(D=D)
+        S = all_subsets(net.J)
+        T = float(net.tau.max()) + 1.0
+        ratios = (T * rank_f(net, S) - kappa(net, S)) / (S @ net.Dhat)
+        lb = ratios.min()
+        dk = dinkelbach_mincut(net, T)
+        assert dk["certified"] and dk["iters"] <= net.J
+        assert dk["ratio"] == pytest.approx(lb, rel=1e-9)
+        if lb < 1:
+            Sx = S[ratios <= lb * (1 + 1e-9)].any(axis=0)
+            assert dk["S"].tolist() == Sx.tolist()
+    assert n_cases >= 40

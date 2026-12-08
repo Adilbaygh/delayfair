@@ -212,50 +212,93 @@ def _expanded_graph(net, T, lam):
     return G, unit
 
 
-def min_g(net, T, lam):
-    """One maximum-flow computation in N_T.
+RTOL_FLOW = 1e-12   # relative tolerance of the max-flow tests (per arc, unit-free)
+ATOL_FLOW = 1e-13   # absolute floor in normalised units (largest layer capacity <= 1)
 
-    Returns h(lam) = min_S [Phi_T(S) - lam Dhat(S)] (in the units of the data) and the
-    minimiser S = set of users on the sink side of the minimum cut whose source side is
-    inclusion-minimal, i.e. the MAXIMAL minimiser of Phi_T - lam Dhat."""
+
+def _max_flow(net, T, lam, rtol=RTOL_FLOW):
+    """One maximum-flow computation in N_T with sink capacities lam * Dhat_j.
+
+    Returns (h, S, deficit):
+      h       = min_S [Phi_T(S) - lam Dhat(S)] in the units of the data;
+      S       = users NOT reachable from the super-source in the residual network,
+                i.e. the sink side of the minimum cut with inclusion-minimal source side
+                = the LARGEST minimiser of Phi_T - lam Dhat (Theorem 1(iii));
+      deficit = users whose sink arc is not saturated (flow < lam Dhat_j (1 - rtol)).
+    Residual capacities are compared with each arc's own capacity (relative test) plus
+    an absolute floor ATOL_FLOW in normalised units (floating-point resolution), so the
+    result does not depend on the scale of the data; demands whose ratio to the largest
+    capacity is below ~1e-12 cannot be resolved and trigger the LP fallback."""
     G, unit = _expanded_graph(net, T, lam)
-    cut, (src_side, _) = nx.minimum_cut(G, "s", "t",
-                                        flow_func=nx.algorithms.flow.boykov_kolmogorov)
-    S = np.array([("u", j) not in src_side for j in range(net.J)])
-    return cut * unit - lam * net.Dhat.sum(), S
+    val, flow = nx.maximum_flow(G, "s", "t",
+                                flow_func=nx.algorithms.flow.boykov_kolmogorov)
+    seen, stack = {"s"}, ["s"]
+    while stack:                                   # residual reachability from s
+        u = stack.pop()
+        for v, d in G[u].items():                  # forward arcs
+            c = d.get("capacity", np.inf)
+            f = flow[u][v]
+            if v not in seen and (c == np.inf or c - f > rtol * c + ATOL_FLOW):
+                seen.add(v); stack.append(v)
+        for w in G.predecessors(u):                # backward arcs w -> u carrying flow
+            c = G[w][u].get("capacity", np.inf)
+            f = flow[w][u]
+            ref = c if c != np.inf else 0.0
+            if w not in seen and f > rtol * ref + ATOL_FLOW:
+                seen.add(w); stack.append(w)
+    S = np.array([("u", j) not in seen for j in range(net.J)])
+    need = lam * net.Dhat / unit
+    got = np.array([flow[("u", j)]["t"] for j in range(net.J)])
+    deficit = got < need * (1.0 - rtol) - ATOL_FLOW
+    return val * unit - lam * net.Dhat.sum(), S, deficit
 
 
-def dinkelbach_mincut(net, T, eps=1e-9):
-    """Exact lambda*, the maximal bottleneck set S* and the number of max-flow calls.
+def min_g(net, T, lam):
+    """h(lam) and the largest minimiser of Phi_T - lam Dhat (one max-flow)."""
+    h, S, _ = _max_flow(net, T, lam)
+    return h, S
 
-    Dinkelbach iteration of Theorem 1(iii) in which every parametric minimisation is
-    done at the slightly raised parameter lam (1 + eps).  For eps below the relative gap
-    between the smallest ratio and the next one, the minimiser at lam_bar (1 + eps) is
-    the maximal minimiser S* at lam_bar, so the last max-flow both certifies optimality
-    (no further decrease of the ratio) and returns S*; no extra call is needed.
-    All tests are relative (unit-free).  Every max-flow call is counted in `iters`;
-    Theorem 1(iii) bounds it by |J| in exact arithmetic."""
+
+def dinkelbach_mincut(net, T, rtol=RTOL_FLOW):
+    """lambda*, the maximal bottleneck set S* and the number of max-flow calls.
+
+    The iteration of Theorem 1(iii) without any perturbation of the parameter:
+      lam_0 = Phi_T(J)/Dhat(J);  at lam_k one max-flow gives the per-user saturation
+      test and the largest minimiser S_k (residual reachability).
+      * all sink arcs saturated (relative test)  ->  h(lam_k) = 0, lam_k = lam_bar,
+        S_k = S*  (stop; this flow is also a feasibility certificate of lam_k);
+      * otherwise lam_{k+1} = Phi_T(S_k)/Dhat(S_k) < lam_k.
+    Every value lam_k is the ratio of an explicit set, so lam_bar <= lam_k always; the
+    returned value is certified from below by the saturating flow up to the relative
+    tolerance rtol.  Every max-flow call is counted in `iters` (<= |J| in exact
+    arithmetic).  If rounding prevents progress, the code falls back to the LP."""
     if np.any(net.tau >= T - TOL):
-        return {"lam": 0.0, "ratio": 0.0, "S": None, "iters": 0, "chain": []}
+        return {"lam": 0.0, "ratio": 0.0, "S": None, "iters": 0, "chain": [],
+                "certified": True}
     S = np.ones(net.J, dtype=bool)
     lam = phi_T(net, T, S) / net.Dhat.sum()
-    it = 0
-    chain = [int(S.sum())]
+    it, chain, certified = 0, [int(S.sum())], True
     while True:
         it += 1
-        _, Snew = min_g(net, T, lam * (1.0 + eps))
-        if not Snew.any():          # cannot happen in exact arithmetic (S* has g < 0)
+        _, Snew, deficit = _max_flow(net, T, lam, rtol)
+        if not deficit.any():                      # h(lam) = 0: lam = lam_bar
+            if Snew.any():
+                S = Snew
             break
+        if not Snew.any():                         # rounding: unreachable set lost
+            Snew = deficit
         lam_new = phi_T(net, T, Snew) / net.Dhat[Snew].sum()
-        S = Snew
-        if lam_new >= lam * (1.0 - 10 * eps):   # ratio no longer decreases: lam = lam_bar
-            lam = min(lam, lam_new)
+        if not lam_new < lam:                      # rounding: no strict decrease
+            Snew = deficit
+            lam_new = phi_T(net, T, Snew) / net.Dhat[Snew].sum()
+        if not lam_new < lam or it > net.J + 2:    # give up: exact LP fallback
+            lam = solve_lp(net, T)["lam"]
+            certified = False
             break
-        lam = lam_new
+        S, lam = Snew, lam_new
         chain.append(int(S.sum()))
-        if it > net.J + 2:
-            raise RuntimeError("Dinkelbach did not terminate within |J|+2 steps")
-    return {"lam": min(1.0, lam), "ratio": lam, "S": S, "iters": it, "chain": chain}
+    return {"lam": min(1.0, lam), "ratio": lam, "S": S, "iters": it, "chain": chain,
+            "certified": certified}
 
 
 # ---------------------------------------------------------------- leximin

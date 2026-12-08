@@ -72,18 +72,18 @@ def exact_star(head_cap, caps, demands, delays, T):
 
 
 def count_maxflows(fn, *a, **kw):
-    """Run fn and count the max-flow (min_g) calls it makes."""
+    """Run fn and count the max-flow (_max_flow) calls it makes."""
     calls = {"n": 0}
-    orig = t1.min_g
+    orig = t1._max_flow
 
     def wrapped(*aa, **kk):
         calls["n"] += 1
         return orig(*aa, **kk)
-    t1.min_g = wrapped
+    t1._max_flow = wrapped
     try:
         res = fn(*a, **kw)
     finally:
-        t1.min_g = orig
+        t1._max_flow = orig
     return res, calls["n"]
 
 
