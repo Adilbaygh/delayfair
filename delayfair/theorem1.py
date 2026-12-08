@@ -14,6 +14,8 @@ Contents
 from __future__ import annotations
 
 import itertools
+import math
+from fractions import Fraction
 
 import networkx as nx
 import numpy as np
@@ -230,13 +232,16 @@ def _schedule_lower(net, T, y):
     these few floating-point operations (no directed rounding is used)."""
     _, ell, A = layers(net, T)
     y = np.where(A.T, np.maximum(np.asarray(y, float), 0.0), 0.0)
-    fin = np.isfinite(net.chat)
-    load = net.B[fin] @ y
-    cap = net.chat[fin, None] * ell[None, :]
-    pos = load > 0
-    s = min(1.0, float(np.min(cap[pos] / load[pos]))) if pos.any() else 1.0
+    s = 1.0
+    for e in np.nonzero(np.isfinite(net.chat))[0]:
+        Ue = np.nonzero(net.B[e])[0]
+        for m in range(len(ell)):
+            load = math.fsum(y[Ue, m])          # correctly rounded sum
+            if load > 0:
+                s = min(s, net.chat[e] * ell[m] / load)
     s *= 1.0 - RND
-    return (1.0 - RND) * s * float(np.min(y.sum(axis=1) / net.Dhat))
+    vol = np.array([math.fsum(y[j]) for j in range(net.J)])
+    return (1.0 - RND) * s * float(np.min(vol / net.Dhat))
 
 
 def _max_flow(net, T, lam, rtol=RTOL_FLOW):
@@ -287,8 +292,43 @@ def min_g(net, T, lam):
     return r["h"], r["S"]
 
 
+def _phi_exact(net, T, S):
+    """Phi_T(S) in exact rational arithmetic for the floating-point data (chat, ell);
+    None if an infinite capacity enters the value.  Used for the upper end of the
+    interval of Algorithm 1, so that no small term is lost in the laminar recursion."""
+    S = np.asarray(S, dtype=bool)
+    bounds, _, A = layers(net, T)
+    vt = [Fraction(float(b)) for b in bounds]
+    term_user = {e: j for j, e in enumerate(net.user_edge)}
+    cap = [None if not np.isfinite(c) else Fraction(float(c)) for c in net.chat]
+    total = Fraction(0)
+    for m in range(len(vt) - 1):
+        R = S & A[m]
+        if not R.any():
+            continue
+        fe = [Fraction(0)] * net.E
+        for e in net.post_order:
+            if net.terminal[e]:
+                v = cap[e] if R[term_user[e]] else Fraction(0)
+                if v is None:
+                    return None
+            else:
+                v = sum((fe[c] for c in net.children_edges[e]), Fraction(0))
+                if cap[e] is not None and cap[e] < v:
+                    v = cap[e]
+            fe[e] = v
+        total += (vt[m + 1] - vt[m]) * sum((fe[e] for e in net.root_edges), Fraction(0))
+    return total
+
+
 def _ratio(net, T, S):
-    return phi_T(net, T, S) / net.Dhat[S].sum()
+    """Phi_T(S)/Dhat(S), evaluated exactly and rounded to the nearest float (the
+    caller widens it by RND); falls back to floating point if a capacity is infinite."""
+    num = _phi_exact(net, T, S)
+    if num is None:
+        return phi_T(net, T, S) / net.Dhat[S].sum()
+    den = sum((Fraction(float(d)) for d in net.Dhat[S]), Fraction(0))
+    return float(num / den)
 
 
 def dinkelbach_mincut(net, T, eps=EPS_SAT, rtol=RTOL_FLOW):

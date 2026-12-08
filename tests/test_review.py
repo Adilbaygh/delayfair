@@ -250,3 +250,26 @@ def test_interval_ordered_on_random_trees():
         assert dk["certified"] and dk["lower"] <= dk["upper"]
         assert dk["lower"] <= lp * (1 + 1e-12) and lp <= dk["upper"] * (1 + 1e-12)
         k += 1
+
+
+# ---------------------------- independent review 2: small terms in the laminar rank
+def test_many_tiny_terminals_on_a_chain():
+    """2000 terminals with demand = capacity = 1e-16 hanging off a chain of shared
+    edges (capacity 2) and one unit user at the end: lambda* = 1.  Floating-point
+    summation lost the tiny terms and gave an interval below 1; the upper end is now
+    evaluated in exact rational arithmetic."""
+    n = 2000
+    parent, cap, dem = {"r": None}, {}, {}
+    prev = "r"
+    for i in range(n):
+        v = f"c{i}"
+        parent[v], cap[v] = prev, 2.0
+        prev = v
+        parent[f"t{i}"], cap[f"t{i}"], dem[f"t{i}"] = v, 1e-16, 1e-16
+    parent["big"], cap["big"], dem["big"] = prev, 1.0, 1.0
+    one = {k: 1.0 for k in cap}
+    zero = {k: 0.0 for k in cap}
+    net = Network(parent, cap, one, zero, {k: k for k in dem}, dem)
+    dk = dinkelbach_mincut(net, 1.0)
+    assert dk["certified"] and dk["lower"] <= 1.0 <= dk["upper"]
+    assert dk["lam"] == 1.0
