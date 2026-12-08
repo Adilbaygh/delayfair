@@ -166,31 +166,60 @@ class Network:
                 f"tau_min={self.tau.min():.4g}")
 
     # ------------------------------------------------------------------ I/O
+    DELAY_KINDS = ("dynamic", "kinematic", "dynamic_wide", "kinematic_wide", "advective")
+
     @staticmethod
-    def edge_delay(l, v, h, kind="dynamic"):
-        """tau_e = l / (v + sqrt(g h))  (dynamic wave)  or  l / (5 v / 3)  (kinematic)."""
-        l, v, h = np.asarray(l, float), np.asarray(v, float), np.asarray(h, float)
-        if kind == "dynamic":
-            return l / (v + np.sqrt(G_ACC * h))
-        if kind == "kinematic":
-            return l / (5.0 * v / 3.0)
-        raise ValueError(kind)
+    def edge_delay(l, v, h, kind="dynamic", b=None, m=None):
+        """Delay tau_e = l / celerity of the discharge response.
+
+        dynamic         c = v + sqrt(g A/B)          (hydraulic depth A/B, trapezoid)
+        kinematic       c = dQ/dA (Manning, trapezoid)
+                          = v (5/3 - (2/3) A P' / (B P)),  P' = 2 sqrt(1 + m^2)
+        dynamic_wide    c = v + sqrt(g h)            (wide-channel approximation)
+        kinematic_wide  c = 5 v / 3                  (wide-channel approximation)
+        advective       c = v                        (travel time of a water parcel)
+        A = (b + m h) h, B = b + 2 m h, P = b + 2 h sqrt(1 + m^2).  The trapezoidal
+        formulas need the bottom width b and the side slope m."""
+        l, v, h = float(l), float(v), float(h)
+        if kind in ("dynamic", "kinematic"):
+            if b is None or m is None:
+                raise ValueError(f"'{kind}' delays need the bottom width b and side slope m")
+            A = (b + m * h) * h
+            Bw = b + 2 * m * h
+            P = b + 2 * h * np.sqrt(1 + m * m)
+            if kind == "dynamic":
+                c = v + np.sqrt(G_ACC * A / Bw)
+            else:
+                c = v * (5.0 / 3.0 - (2.0 / 3.0) * A * 2 * np.sqrt(1 + m * m) / (Bw * P))
+        elif kind == "dynamic_wide":
+            c = v + np.sqrt(G_ACC * h)
+        elif kind == "kinematic_wide":
+            c = 5.0 * v / 3.0
+        elif kind == "advective":
+            c = v
+        else:
+            raise ValueError(kind)
+        return l / c
 
     @classmethod
     def from_csv(cls, edges_csv, users_csv, delay_kind="dynamic", time_unit=86400.0,
                  round_to=None, name=None):
-        """edges.csv: edge_id,parent_node,child_node,l_m,v_ms,h_m,c_m3s,eta[,source]
+        """edges.csv: edge_id,parent_node,child_node,l_m,v_ms,h_m,c_m3s,eta
+                      [,b_m,m_side,n_manning,S0][,source]
         users.csv: user_id,node,D_m3
         Capacities are converted to volume per time unit (default m3/day), delays to
-        the same time unit; round_to (in time units) rounds delays (for simulation)."""
+        the same time unit (see edge_delay for delay_kind); round_to (in time units)
+        rounds every edge delay to a multiple of round_to (model time step)."""
         parent, cap, eta, tau = {}, {}, {}, {}
         with open(edges_csv, newline="", encoding="utf-8") as fh:
             for r in csv.DictReader(fh):
                 p, ch = r["parent_node"], r["child_node"]
                 parent.setdefault(p, None)
                 parent[ch] = p
+                b = float(r["b_m"]) if r.get("b_m") not in (None, "") else None
+                m = float(r["m_side"]) if r.get("m_side") not in (None, "") else None
                 t = float(cls.edge_delay(float(r["l_m"]), float(r["v_ms"]), float(r["h_m"]),
-                                         delay_kind)) / time_unit
+                                         delay_kind, b=b, m=m)) / time_unit
                 if round_to:
                     t = round(t / round_to) * round_to
                 tau[ch] = t

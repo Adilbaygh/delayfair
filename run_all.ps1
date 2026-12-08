@@ -23,5 +23,6 @@ Invoke-Step "1. Testlar"                              @("-m", "pytest", "-q", "t
 Invoke-Step "2. 300 ta tasodifiy daraxtda tekshiruv"   @("scripts\verify_random.py", "300")
 Invoke-Step "3. Reprezentativ tarmoq (jadval, rasm)"   @("scripts\network_study.py")
 Invoke-Step "4. Hisoblash vaqti va rho aniqligi"       @("scripts\scaling_and_tightness.py")
+Invoke-Step "5. Taqriz va audit izohlarini tekshirish"  @("scripts\review_checks.py")
 
 Write-Host "Hammasi tayyor: natijalar results\ va figures\ papkalarida"

@@ -1,0 +1,100 @@
+"""Regression tests for the defects found by the independent audit and for the
+reviewer's mathematical remarks (see scripts/review_checks.py)."""
+import math
+import os
+import random
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from delayfair import (Network, all_subsets, bounds, dinkelbach_mincut, kappa,  # noqa: E402
+                       kappa_bar, leximin, rank_f, solve_lp)
+from delayfair.generators import random_tree  # noqa: E402
+
+
+def star(head_cap, caps, demands, delays=None, head_delay=0.0):
+    J = len(caps)
+    delays = delays or [0.0] * J
+    parent = {"r": None, "h": "r"}
+    cap, eta, tau = {"h": head_cap}, {"h": 1.0}, {"h": head_delay}
+    un, dem = {}, {}
+    for j in range(J):
+        v = f"u{j}"
+        parent[v] = "h"
+        cap[v], eta[v], tau[v] = caps[j], 1.0, delays[j]
+        un[v], dem[v] = v, demands[j]
+    return Network(parent, cap, eta, tau, un, dem)
+
+
+def test_kappa_bar_audit_probe():
+    """True asymptotic constant 0; the former large-horizon routine returned 0.500025."""
+    net = star(2.0, [0.5, 0.500025], [1.0, 1.0], delays=[0.0, 1.0])
+    kb, S, L0 = kappa_bar(net)
+    assert kb == 0.0 and L0 == 0.5 and S.tolist() == [True, False]
+
+
+def test_kappa_bar_with_two_tight_subtrees():
+    """Two statically tight subtrees with different delay losses: kappa_bar is the
+    maximum (not the sum or the union average) -- Lemma 3."""
+    parent = {"r": None, "h": "r", "p": "h", "q": "h", "a": "p", "b": "p", "c": "q"}
+    cap = {"h": 100.0, "p": 2.0, "q": 1.0, "a": 1.0, "b": 1.0, "c": 5.0}
+    eta = {k: 1.0 for k in cap}
+    tau = {"h": 0.0, "p": 0.0, "q": 3.0, "a": 0.0, "b": 1.0, "c": 0.0}
+    net = Network(parent, cap, eta, tau, {"A": "a", "B": "b", "C": "c"},
+                  {"A": 1.0, "B": 1.0, "C": 1.0})
+    S = all_subsets(3)
+    fS, kS, dS = rank_f(net, S), kappa(net, S), S @ net.Dhat
+    tight = np.isclose(fS, dS * np.min(fS / dS))
+    assert tight.all()          # every non-empty set is statically tight here
+    kb_def = float(np.max(kS[tight] / dS[tight]))
+    kb, Sk, L0 = kappa_bar(net)
+    assert kb_def == pytest.approx(3.0) and kb == pytest.approx(3.0) and L0 == 1.0
+
+
+@pytest.mark.parametrize("scale", [1e-12, 1e-6, 1.0, 1e6, 1e9])
+def test_scale_invariance(scale):
+    net = star(10 * scale, [0.1 * scale, 0.9 * scale], [scale, scale])
+    dk = dinkelbach_mincut(net, 1.0)
+    assert dk["ratio"] == pytest.approx(0.1, rel=1e-9)
+    assert dk["S"].tolist() == [True, False]
+    lev, _ = leximin(net, 1.0)
+    assert lev == pytest.approx([0.1, 0.9], rel=1e-6)
+
+
+def test_tied_bottlenecks_maximal_set():
+    net = star(1000.0, [7.0, 1.0, 100.0], [525.0, 75.0, 1.0])
+    dk = dinkelbach_mincut(net, 1.0)
+    assert dk["ratio"] == pytest.approx(1 / 75)
+    assert dk["S"].tolist() == [True, True, False]
+
+
+def test_maxflow_calls_at_most_J():
+    rng = random.Random(3)
+    k = 0
+    while k < 120:
+        net = random_tree(rng.randint(4, 17), rng, head=True, dt=0.05)
+        if not (2 <= net.J <= 11) or net.tau.max() >= 9.9:
+            continue
+        L0 = bounds(net, 10.0)["Lambda0"]
+        net = net.copy_with(D=net.D * L0 / rng.uniform(0.3, 1.4))
+        dk = dinkelbach_mincut(net, 10.0)
+        assert dk["iters"] <= net.J
+        assert abs(dk["lam"] - solve_lp(net, 10.0)["lam"]) < 1e-9
+        k += 1
+
+
+@pytest.mark.parametrize("R", [math.e, 10.0, 100.0])
+@pytest.mark.parametrize("n", [2, 5, 20])
+def test_geometric_family_log_sharpness(R, n):
+    th = [R ** (k / (n - 1)) for k in range(n)]
+    D = [2.0] + [2 * (th[k] - th[k - 1]) for k in range(1, n)]
+    T = th[-1]
+    net = star(1.0, [1.0] * n, D, delays=[T - t for t in th])
+    lam = solve_lp(net, T)["lam"]
+    b = bounds(net, T)
+    rho_n = 1 + (n - 1) * (1 - R ** (-1 / (n - 1)))
+    assert lam == pytest.approx(0.5) and b["Lambda_up"] == pytest.approx(0.5)
+    assert lam / b["Lambda_low"] == pytest.approx(rho_n)
+    assert b["rho_log"] == pytest.approx(1 + math.log(R))

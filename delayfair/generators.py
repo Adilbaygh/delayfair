@@ -226,6 +226,7 @@ def representative_gaj(path_dir, seed=2027, supply_ratio=0.78, decade_m3_per_ha=
         rows.append({"edge_id": f"e_{c}", "parent_node": p, "child_node": c,
                      "l_m": round(L, -1), "v_ms": round(vel, 3), "h_m": round(h, 3),
                      "c_m3s": round(cap, 3), "eta": round(eta, 4),
+                     "b_m": b, "m_side": 1.5, "n_manning": 0.025, "S0": 2e-4,
                      "source": f"representative ({kind}); Manning b={b} m, m=1.5, n=0.025, S=2e-4"})
     os.makedirs(path_dir, exist_ok=True)
     with open(os.path.join(path_dir, "edges.csv"), "w", newline="", encoding="utf-8") as fh:

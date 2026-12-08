@@ -186,8 +186,13 @@ def lambda_star(net, T, **kw):
 
 # ---------------------------------------------------------------- min-cut / Dinkelbach
 def _expanded_graph(net, T, lam):
-    """Time-expanded network N_T of Lemma 4 with sink arcs lam * Dhat_j."""
+    """Time-expanded network N_T of Lemma 4 with sink arcs lam * Dhat_j.
+
+    All capacities are divided by the unit u = max_e(chat_e) * T (finite edges), so
+    the graph is the same for any choice of physical units (scale invariance)."""
     bounds, ell, A = layers(net, T)
+    fin = np.isfinite(net.chat)
+    unit = float(net.chat[fin].max()) * T
     G = nx.DiGraph()
     M = len(ell)
     for m in range(M):
@@ -195,63 +200,77 @@ def _expanded_graph(net, T, lam):
         for e in range(net.E):
             p = net.edge_parent[e]
             tail = ("r", m) if p < 0 else ("n", p, m)
-            if np.isfinite(net.chat[e]):
-                G.add_edge(tail, ("n", e, m), capacity=net.chat[e] * ell[m])
+            if fin[e]:
+                G.add_edge(tail, ("n", e, m), capacity=net.chat[e] * ell[m] / unit)
             else:
                 G.add_edge(tail, ("n", e, m))
         for j in range(net.J):
             if A[m, j]:
                 G.add_edge(("n", net.user_edge[j], m), ("u", j))   # infinite
     for j in range(net.J):
-        G.add_edge(("u", j), "t", capacity=lam * net.Dhat[j])
-    return G
+        G.add_edge(("u", j), "t", capacity=lam * net.Dhat[j] / unit)
+    return G, unit
 
 
 def min_g(net, T, lam):
-    """h(lam) = min_S [Phi_T(S) - lam Dhat(S)] and the MAXIMAL minimiser S."""
-    G = _expanded_graph(net, T, lam)
+    """One maximum-flow computation in N_T.
+
+    Returns h(lam) = min_S [Phi_T(S) - lam Dhat(S)] (in the units of the data) and the
+    minimiser S = set of users on the sink side of the minimum cut whose source side is
+    inclusion-minimal, i.e. the MAXIMAL minimiser of Phi_T - lam Dhat."""
+    G, unit = _expanded_graph(net, T, lam)
     cut, (src_side, _) = nx.minimum_cut(G, "s", "t",
                                         flow_func=nx.algorithms.flow.boykov_kolmogorov)
     S = np.array([("u", j) not in src_side for j in range(net.J)])
-    # the partition returned by networkx has the minimal source side => S maximal
-    return cut - lam * net.Dhat.sum(), S
+    return cut * unit - lam * net.Dhat.sum(), S
 
 
-def dinkelbach_mincut(net, T, rtol=1e-11):
-    """Exact lambda* (uncapped ratio and capped value), the maximal bottleneck set S*
-    and the number of max-flow calls (Theorem 1*, part (d): at most |J|)."""
+def dinkelbach_mincut(net, T, eps=1e-9):
+    """Exact lambda*, the maximal bottleneck set S* and the number of max-flow calls.
+
+    Dinkelbach iteration of Theorem 1(iii) in which every parametric minimisation is
+    done at the slightly raised parameter lam (1 + eps).  For eps below the relative gap
+    between the smallest ratio and the next one, the minimiser at lam_bar (1 + eps) is
+    the maximal minimiser S* at lam_bar, so the last max-flow both certifies optimality
+    (no further decrease of the ratio) and returns S*; no extra call is needed.
+    All tests are relative (unit-free).  Every max-flow call is counted in `iters`;
+    Theorem 1(iii) bounds it by |J| in exact arithmetic."""
     if np.any(net.tau >= T - TOL):
-        return {"lam": 0.0, "ratio": 0.0, "S": None, "iters": 0}
+        return {"lam": 0.0, "ratio": 0.0, "S": None, "iters": 0, "chain": []}
     S = np.ones(net.J, dtype=bool)
     lam = phi_T(net, T, S) / net.Dhat.sum()
     it = 0
     chain = [int(S.sum())]
     while True:
         it += 1
-        h, Snew = min_g(net, T, lam)
-        scale = max(1.0, lam * net.Dhat.sum())
-        if h >= -rtol * scale or not Snew.any():
+        _, Snew = min_g(net, T, lam * (1.0 + eps))
+        if not Snew.any():          # cannot happen in exact arithmetic (S* has g < 0)
             break
         lam_new = phi_T(net, T, Snew) / net.Dhat[Snew].sum()
-        if lam_new >= lam * (1 - 1e-12):   # no strict decrease: round-off level, stop
+        S = Snew
+        if lam_new >= lam * (1.0 - 10 * eps):   # ratio no longer decreases: lam = lam_bar
+            lam = min(lam, lam_new)
             break
         lam = lam_new
-        S = Snew
         chain.append(int(S.sum()))
         if it > net.J + 2:
             raise RuntimeError("Dinkelbach did not terminate within |J|+2 steps")
-    # maximal minimiser at the final lambda
-    _, Smax = min_g(net, T, lam)
-    if not Smax.any():
-        Smax = S
-    return {"lam": min(1.0, lam), "ratio": lam, "S": Smax, "iters": it, "chain": chain}
+    return {"lam": min(1.0, lam), "ratio": lam, "S": S, "iters": it, "chain": chain}
 
 
 # ---------------------------------------------------------------- leximin
 def leximin(net, T, tol=1e-7):
-    """Lexicographically max-min satisfaction levels (source-unit volume / Dhat).
-    Progressive filling: raise the common level of the free users, then freeze
-    the users that cannot be increased any further.  Returns (levels, rounds)."""
+    """Lexicographically max-min vector of the satisfaction levels
+    s_j = min{1, x_j / Dhat_j} (source-unit volume over source-unit demand; delivery
+    above the demand does not count).  Progressive filling (water filling):
+      1. maximise the common level t of the free users by the LP of Theorem 1(i),
+         the users fixed earlier keeping their levels;
+      2. a free user j is blocked if its volume cannot exceed t Dhat_j while all
+         other users keep their levels (one LP per free user);
+      3. fix the blocked users at t and repeat until all users are fixed.
+    Every round fixes at least one user, so there are at most |J| rounds.
+    The first round gives lambda* and the maximal bottleneck set S* (Theorem 1(iv)).
+    All tests are relative (unit-free).  Returns (levels, rounds)."""
     J = net.J
     level = {}
     rounds = []
@@ -271,10 +290,10 @@ def leximin(net, T, tol=1e-7):
                 del trial_j[j]
                 r = solve_lp(net, T, lower=trial_j, objective="user", target=j,
                              cap_one=False)
-                # r["obj"] is the max volume of j; compare with t * Dhat_j
-                lam_cons = r.get("lam", 0)
+                # r["obj"] is the max volume of j; relative (unit-free) comparison
+                # with the common level t * Dhat_j
                 vol = r["obj"] if r["status"] == 0 else 0.0
-                if vol <= t * net.Dhat[j] * (1 + tol) + tol:
+                if vol <= t * net.Dhat[j] * (1 + tol):
                     blocked.append(j)
             if not blocked:  # numerical safety
                 blocked = free

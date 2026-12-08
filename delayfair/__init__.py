@@ -4,8 +4,8 @@ from .network import Network
 from .theorem1 import (rank_f, phi_T, kappa, solve_lp, lambda_star, cut_bruteforce,
                        dinkelbach_mincut, leximin, all_subsets, layers)
 from .theorem2 import (bounds, per_edge_bounds, price_of_delay_bounds, kappa_bar,
-                       full_satisfaction_bracket)
+                       static_tight_edges, asymptotic_threshold, full_satisfaction_bracket)
 from .simulate import simulate
 from . import generators
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

@@ -76,8 +76,8 @@ def one_trial(net, T, rng, full=True):
         delta = float(np.max(np.abs(net2.tau - net.tau)))
         r1, r2 = dk["ratio"], dinkelbach_mincut(net2, T)["ratio"]
         that = max(net.tau.max(), net2.tau.max())
-        r["sens_ratio"] = abs(r1 - r2) / (delta * max(r1, r2) / (T - that)) if delta > 0 else 0.0
-        r["viol_sens"] = int(abs(r1 - r2) > delta * max(r1, r2) / (T - that) + 1e-10)
+        r["sens_ratio"] = abs(r1 - r2) / (delta * min(r1, r2) / (T - that)) if delta > 0 else 0.0
+        r["viol_sens"] = int(abs(r1 - r2) > delta * min(r1, r2) / (T - that) * (1 + 1e-9) + 1e-14)
     # ---- Theorem 2 / 2*
     b = bounds(net, T)
     L0, Llow, Lup, rho = b["Lambda0"], b["Lambda_low"], b["Lambda_up"], b["rho"]
@@ -99,9 +99,11 @@ def one_trial(net, T, rng, full=True):
         first[rounds[0][1]] = True
         r["lex_match"] = int(np.array_equal(first, dk["S"]))
         r["lex_min_level_err"] = abs(lev.min() - lam)
+        r["lex_compared"] = 1
     else:
-        r["lex_match"] = 1
+        r["lex_match"] = np.nan          # lambda* = 1: no bottleneck to compare
         r["lex_min_level_err"] = 0.0
+        r["lex_compared"] = 0
     # ---- physical-time simulation (Lemma 1)
     sim = simulate(net, T, lp, DT)
     r["sim_cap_ratio"] = sim["max_cap_ratio"]
@@ -203,7 +205,7 @@ def main(n_trials=300):
         # rescale demands so that Lambda0(T) is spread over [0.3, 1.4] (incl. no scarcity)
         L0 = bounds(net, T)["Lambda0"]
         net = net.copy_with(D=net.D * L0 / rng.uniform(0.3, 1.4))
-        r, *_ = one_trial(net, T, rng, full=(k % 2 == 0))
+        r, *_ = one_trial(net, T, rng, full=True)
         r.update(rate_checks(net, rng))
         r.update(volume_checks(net))
         r["trial"] = k
@@ -230,10 +232,11 @@ def main(n_trials=300):
         ("Th1*(b): kappa bound violations", sm("viol_kappa_bounds"), ""),
         ("Th1*(a): max submodularity violation of Phi_T", mx("submod_viol"), "<=0 kerak"),
         ("Th1*(d): max |LP - Dinkelbach|", mx("err_lp_dink"), ""),
-        ("Th1*(d): max Dinkelbach iterations", int(df.dink_iters.max()), ""),
-        ("Th1*(d): iterations <= |J| (share)", float(df.dink_iters_ok.mean()), ""),
+        ("Th1*(d): max max-flow calls (all counted)", int(df.dink_iters.max()), ""),
+        ("Th1*(d): max-flow calls <= |J| (share)", float(df.dink_iters_ok.mean()), ""),
         ("Th1*(d): bottleneck chain strictly nested (share)", float(df.chain_nested.mean()), ""),
-        ("Th1*(d): max bottleneck set == 1st leximin level (share)", float(df.lex_match.mean()), ""),
+        ("Th1*(d): max bottleneck set == 1st leximin level (share)", float(np.nanmean(df.lex_match)), ""),
+        ("Th1*(d): leximin compared (cases with lambda*<1)", int(df.lex_compared.sum()), ""),
         ("Th2: sandwich violations", sm("viol_sandwich"), ""),
         ("Th2: (1-tmax/T)L0 <= Llow violations", sm("viol_L0_low"), ""),
         ("Th2: Lup <= (1-t*/T)L0 violations", sm("viol_L0_up"), ""),
@@ -241,7 +244,7 @@ def main(n_trials=300):
         ("Th2*(b): rho <= 1+ln((T-tmin)/(T-tmax)) violations", sm("viol_rho_log"), ""),
         ("Th2*(b): max lambda*/Llow", mx("gap_ratio"), ""),
         ("Th2*(e): sensitivity bound violations", sm("viol_sens"), ""),
-        ("Th2*(e): max |dratio| / bound", mx("sens_ratio"), "<=1"),
+        ("Th2*(e): max |dratio| / bound (min form)", mx("sens_ratio"), "<=1"),
         ("Th2*(b): max rho", mx("rho"), ""),
         ("Cor2: terminal-edge cases", sm("cor2_case"), ""),
         ("Cor2: max error", mx("cor2_err"), ""),
@@ -250,7 +253,7 @@ def main(n_trials=300):
         ("Replanning (frozen past): max |lambda_new - lambda*|", mx("replan_err"), ""),
         ("Th2*(c) rates: lambda* concave in 1/T (share)", float(df.concave_in_x.mean()), ""),
         ("Th2*(c) rates: T*Delta nonincreasing (share)", float(np.nanmean(df.TDelta_nonincr)), ""),
-        ("Th2*(c) rates: max |kappa_bar(mincut) - kappa_bar(brute)|", mx("err_kappa_bar"), ""),
+        ("Th2*(c) rates: max |kappa_bar(tight edges) - kappa_bar(definition)|", mx("err_kappa_bar"), ""),
         ("Th2*(c) rates: kappa_bar range violations", sm("viol_kbar_range"), ""),
         ("Th2*(c) rates: Delta >= kappa_bar/T violations", sm("viol_Delta_ge_kbar"), ""),
         ("Th2*(c) rates: |T Delta(T) - kappa_bar| at T=160 tmax", mx("err_TDelta_limit"), ""),

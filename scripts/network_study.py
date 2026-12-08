@@ -1,9 +1,11 @@
-"""Results on the network (section 7.4 of the article).
+"""Results on the representative 20-outlet network (Section 5 of the paper).
 
-Until the real Gone Abat Jap hydraulic data (l_e, v_e, h_e, c_e, eta_e, D_j) are
-available, a SYNTHETIC tree of the same size (36 nodes, 35 edges, 20 terminals) is
-used: data/gaj_synthetic/{edges,users}.csv.  Put the real files into data/gaj/ and
-run  python scripts/network_study.py data/gaj  to recompute everything.
+The hydraulic data in data/gaj_representative/ are REPRESENTATIVE design values, not
+measurements.  Main delays: celerity of the discharge response in the trapezoidal
+section (dynamic: v + sqrt(g A/B); kinematic: dQ/dA from Manning), rounded to whole
+minutes (model time step).  A sensitivity table compares them with the wide-channel
+approximations, the advective (water-parcel) travel time and unrounded delays.
+Put measured files into data/gaj/ and run  python scripts/network_study.py data/gaj .
 """
 import json
 import os
@@ -22,6 +24,7 @@ from delayfair import (Network, bounds, dinkelbach_mincut, full_satisfaction_bra
                        kappa_bar, lambda_star, leximin, price_of_delay_bounds, simulate,
                        solve_lp)
 from delayfair.generators import representative_gaj  # noqa: E402
+from delayfair.theorem1 import layers  # noqa: E402
 
 RES = os.path.join(ROOT, "results")
 FIG = os.path.join(ROOT, "figures")
@@ -32,10 +35,49 @@ plt.rcParams.update({"font.size": 10, "figure.dpi": 150, "savefig.bbox": "tight"
                      "axes.grid": True, "grid.alpha": 0.3})
 
 
-def load(data_dir, kind):
+def load(data_dir, kind, round_to=MIN):
     return Network.from_csv(os.path.join(data_dir, "edges.csv"),
                             os.path.join(data_dir, "users.csv"),
-                            delay_kind=kind, round_to=MIN, name=f"{os.path.basename(data_dir)}-{kind}")
+                            delay_kind=kind, round_to=round_to,
+                            name=f"{os.path.basename(data_dir)}-{kind}")
+
+
+def asymptotic_T0(net_rate, kb, T_hi=30.0):
+    """Smallest T0 with T Delta(T) = kappa_bar for all T >= T0 (fixed rates), by
+    bisection: T Delta(T) is nonincreasing and >= kappa_bar (Theorem 2(iii))."""
+    L0 = float(np.min(net_rate.chat / (net_rate.B @ net_rate.Dhat)))
+
+    def excess(T):
+        lam = lambda_star(net_rate.copy_with(D=net_rate.D * T), T)
+        return T * (L0 - lam) - kb
+    lo, hi = net_rate.tau.max() * 1.0001, T_hi
+    if excess(lo) <= 1e-9 * max(1.0, kb):
+        return lo
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if excess(mid) <= 1e-9 * max(1.0, kb):
+            hi = mid
+        else:
+            lo = mid
+    return hi
+
+
+def sensitivity_table(data_dir, T):
+    """lambda*(T) for every delay formula, rounded to minutes and unrounded."""
+    rows = []
+    for kind in Network.DELAY_KINDS:
+        for rnd in (MIN, None):
+            n = load(data_dir, kind, round_to=rnd)
+            b = bounds(n, T)
+            lam = solve_lp(n, T)["lam"]
+            lam_mc = dinkelbach_mincut(n, T)["lam"]
+            rows.append({"delay": kind, "rounded to 1 min": rnd is not None,
+                         "tau_min [h]": 24 * n.tau.min(), "tau_max [h]": 24 * n.tau.max(),
+                         "Lambda0": b["Lambda0"], "lambda*": lam, "lambda* min-cut": lam_mc,
+                         "Delta": min(1, b["Lambda0"]) - lam,
+                         "Delta/Lambda0 [%]": 100 * (min(1, b["Lambda0"]) - lam) / b["Lambda0"],
+                         "M": len(layers(n, T)[1])})
+    return pd.DataFrame(rows)
 
 
 def edge_name(net, e):
@@ -54,7 +96,8 @@ def main_table(net, T):
     rnet = net.copy_with(D=net.D / T)          # demand rates
     kb, S_kb, _ = kappa_bar(rnet)
     lam = lp["lam"]
-    nvar = int(lp["A"].sum())
+    T0 = asymptotic_T0(rnet, kb) if b["Lambda0"] <= 1 else np.nan
+    nvar = int(lp["A"].sum())      # variables y_jm with j in A_m (plus lambda)
     ncon = net.J + int(sum(((net.B[e][None, :] & lp["A"]).any(axis=1)).sum()
                            for e in range(net.E) if np.isfinite(net.chat[e])))
     row = {
@@ -67,12 +110,13 @@ def main_table(net, T):
         "Cor1 lower (old) tau*L0/T": pod["lo_old"], "Cor1 upper (old) tau_max L0/T": pod["hi_old"],
         "lower (new) kappa_bar/T": kb / T if b["Lambda0"] <= 1 else np.nan,
         "upper (new) L0-Llow": pod["hi_new"],
-        "kappa_bar [day]": kb, "rho": b["rho"], "1+ln(...)": b["rho_log"],
+        "kappa_bar [day]": kb, "T0 linear regime [day]": T0,
+        "M (distinct deadlines)": int(len(lp["ell"])), "rho": b["rho"], "1+ln(...)": b["rho_log"],
         "T/(T-tau_max)": b["old_gap"], "lambda*/Lambda_low": lam / min(1, b["Lambda_low"]),
         "E* (static bottleneck)": ",".join(edge_name(net, e) for e in b["E_star"]),
         "argmin Lambda_low": edge_name(net, b["argmin_low"]),
         "argmin Lambda_up": edge_name(net, b["argmin_up"]),
-        "|S*|": int(dk["S"].sum()), "Dinkelbach max-flows": dk["iters"],
+        "|S*|": int(dk["S"].sum()), "max-flow calls (Dinkelbach)": dk["iters"],
         "LP vars": nvar + 1, "LP constraints": ncon,
         "t_LP [ms]": 1e3 * t_lp, "t_mincut [ms]": 1e3 * t_dk,
     }
@@ -100,6 +144,10 @@ def main(data_dir=None):
     tab.columns = list(nets.keys())
     tab.to_csv(os.path.join(RES, "network_T10.csv"))
     print(tab.to_string())
+
+    sens = sensitivity_table(data_dir, T_REF)
+    sens.to_csv(os.path.join(RES, "network_delay_sensitivity.csv"), index=False)
+    print(sens.to_string(index=False))
 
     net = nets["kinematic"]          # the conservative (longer) delays are the main case
     lp, dk = keep["kinematic"]

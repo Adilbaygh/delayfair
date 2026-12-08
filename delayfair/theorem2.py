@@ -38,7 +38,7 @@ def bounds(net, T):
     DJ = net.B @ net.Dhat
     stat = np.where(np.isfinite(net.chat), net.chat * T / DJ, np.inf)
     L0 = float(stat.min())
-    Estar = np.nonzero(np.abs(stat - L0) <= 1e-12 * max(1, L0))[0]
+    Estar = np.nonzero(stat <= L0 * (1 + 1e-12))[0]
     tau_star = max(net.tau[net.B[e]].min() for e in Estar)
     tau_max, tau_min = float(net.tau.max()), float(net.tau.min())
     Llow, Lup = float(low.min()), float(up.min())
@@ -65,20 +65,47 @@ def price_of_delay_bounds(b, T):
 
 
 # ---------------------------------------------------------------- asymptotics
-def kappa_bar(net, T_big=None):
-    """Exact asymptotic constant of the price of delay for fixed demand RATES:
-    Delta(T) = kappa_bar / T for all T >= T0 (Theorem 2*, part (c)).
-    kappa_bar = max{ kappa(S)/dhat(S) : f(S)/dhat(S) = Lambda0 }.
-    The maximiser is the bottleneck set of the min-cut at a large horizon."""
-    dhat = net.Dhat  # interpret current Dhat as rates (per unit time)
-    if T_big is None:
-        T_big = 1e4 * max(1.0, net.tau.max())
-    rate_net = net.copy_with(D=net.D * T_big)
-    res = dinkelbach_mincut(rate_net, T_big)
-    S = res["S"]
-    kb = kappa(net, S) / dhat[S].sum()
-    L0 = rank_f(net, S) / dhat[S].sum()
-    return float(kb), S, float(L0)
+def static_tight_edges(net, rtol=1e-12):
+    """Lambda0 = min_e chat_e / dhat(J(e)) (uncapped, net.Dhat read as RATES) and the
+    set E* of finite-capacity edges attaining it (relative tolerance rtol)."""
+    DJ = net.B @ net.Dhat
+    fin = np.isfinite(net.chat)
+    stat = np.where(fin, net.chat / DJ, np.inf)
+    L0 = float(stat.min())
+    Estar = np.nonzero(fin & (stat <= L0 * (1 + rtol)))[0]
+    return L0, Estar, DJ
+
+
+def kappa_bar(net, rtol=1e-12):
+    """Exact asymptotic constant of the price of delay for fixed demand RATES
+    (net.Dhat is read as rates):  Delta(T) = kappa_bar / T for all T >= T0, where
+        kappa_bar = max{ kappa(S)/dhat(S) : f(S) = Lambda0 dhat(S) }
+                  = max_{e in E*} kappa(J(e)) / dhat(J(e))          (Lemma 3)
+    and E* is the set of edges attaining Lambda0 = min_e chat_e/dhat(J(e)).
+    The finite formula needs |E*| evaluations of kappa and no large horizon.
+    rtol is the relative tolerance used to recognise ties in floating point; with
+    rational data use exact arithmetic (tests/test_review.py).
+    Returns (kappa_bar, J(e) of the maximising edge, Lambda0)."""
+    L0, Estar, DJ = static_tight_edges(net, rtol)
+    vals = [kappa(net, net.B[e]) / DJ[e] for e in Estar]
+    k = int(np.argmax(vals))
+    return float(vals[k]), net.B[Estar[k]].copy(), L0
+
+
+def asymptotic_threshold(net, kb=None):
+    """Smallest T0 with Delta(T) = kappa_bar / T for all T >= T0 (fixed rates,
+    Lambda0 <= 1), by enumeration of all subsets (small |J| only):
+        T0 = max_{S not tight} (kappa(S)/dhat(S) - kappa_bar) / (f(S)/dhat(S) - Lambda0)."""
+    from .theorem1 import all_subsets
+    if kb is None:
+        kb, _, _ = kappa_bar(net)
+    S = all_subsets(net.J)
+    fS, kS, dS = rank_f(net, S), kappa(net, S), S @ net.Dhat
+    L0 = float(np.min(fS / dS))
+    gap = fS / dS - L0
+    nt = gap > 1e-12 * max(1.0, L0)
+    cand = (kS[nt] / dS[nt] - kb) / gap[nt]
+    return float(max(0.0, cand.max())) if nt.any() else 0.0
 
 
 def full_satisfaction_bracket(net):
