@@ -291,3 +291,20 @@ def test_infinite_terminal_capacity_exact_ratio():
     net2 = star(math.inf, [math.inf, 1.0], [1.0, 1.0])
     assert _phi_exact(net2, 1.0, np.array([True, False])) == math.inf
     assert _ratio(net2, 1.0, np.array([True, False])) == math.inf
+
+
+def test_near_static_tie_exact_kappa_bar_and_T0():
+    """Third independent review: head 2, terminal capacities 1/2 and 1/2 + 1e-14,
+    rates 1, delays 0 and 1.  Exactly, only the first terminal is statically tight,
+    kappa_bar = 0 and T0 = 2251799813685293/45 (about 5e13) for the represented floats;
+    a relative tie tolerance 1e-12 gave kappa_bar = 0.5 and T0 = 0."""
+    from fractions import Fraction
+    from delayfair import static_tight_edges, asymptotic_threshold
+    net = star(2.0, [0.5, 0.5 + 1e-14], [1.0, 1.0], delays=[0.0, 1.0])
+    L0, Estar, _ = static_tight_edges(net)
+    assert L0 == 0.5 and len(Estar) == 1 and net.B[Estar[0]].tolist() == [True, False]
+    kb, S, _ = kappa_bar(net)
+    assert kb == 0.0
+    assert asymptotic_threshold(net, exact=True) == Fraction(2251799813685293, 45)
+    # the old tolerance-based answer, kept only for comparison
+    assert kappa_bar(net, rtol=1e-12)[0] > 0.49

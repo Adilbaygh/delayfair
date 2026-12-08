@@ -38,7 +38,7 @@ python scripts/scaling_and_tightness.py
 Ёки ҳаммасини бир буйруқ билан: `powershell -ExecutionPolicy Bypass -File .\run_all.ps1`
 (тестлар, 300 та дарахт, тармоқ, вақт, тақриз текширувлари, мақола расмлари 1–4; seed 20261208 ва 77).
 
-Текширилган муҳит (v1.2.4): Python 3.13.5, numpy 2.5.5, scipy 1.18.1 (HiGHS 1.12.0),
+Текширилган муҳит (v1.2.5): Python 3.13.5, numpy 2.5.5, scipy 1.18.1 (HiGHS 1.12.0),
 networkx 3.7, pandas 3.1.2, matplotlib 3.11.2, pytest 9.2.0; Windows 10 (x64, AMD).
 Аниқ версиялар: `requirements-lock.txt` (`pip install -r requirements-lock.txt`).
 
@@ -62,6 +62,7 @@ networkx 3.7, pandas 3.1.2, matplotlib 3.11.2, pytest 9.2.0; Windows 10 (x64, AM
 | 1.2.2 | вақтлар аниқ таққосланади (T−τ=2^-31 ойнаси 1e-9 чегарада йўқоларди); қуйи чегара — сиғимларга мослаб масштабланган жадвалдан, толерантликсиз; ҳар икки учга ϱ=1e-13 яхлитлаш захираси | `test_short_positive_window_is_kept`, `test_schedule_lower_bound_has_no_feasibility_tolerance`, `test_interval_ordered_on_random_trees` |
 | 1.2.3 | Φ_T(S)/D̂(S) нисбати аниқ рационал арифметикада, жадвал юклари `math.fsum` билан (2000 та 1e-16 терминалли занжирда майда қўшилувчилар йўқолиб, интервал 1 ни қамрамасди) | `test_many_tiny_terminals_on_a_chain` |
 | 1.2.4 | чексиз сиғимлар ҳам аниқ нисбатда аниқ белги сифатида (float'га қайтиш йўқ); `scripts/paper_figures.py` репозиторийда ва `run_all.ps1` да | `test_infinite_terminal_capacity_exact_ratio` |
+| 1.2.5 | статик тор қирралар E*, κ̄ ва T0 (Лемма 3, Теорема 2(iii)) аниқ рационал арифметикада: нисбий 1e-12 толеранс сиғимлари 1/2 ва 1/2+1e-14 бўлган терминалларни бирлаштириб, κ̄=0.5, T0=0 берарди (аниқ қиймат κ̄=0, T0≈5e13) | `test_near_static_tie_exact_kappa_bar_and_T0` |
 
 Интервал сонли: қуйи учи барча сиғимларни қаноатлантирувчи аниқ жадвалдан, юқори учи аниқ тўплам нисбатидан
 олинади; яхлитлаш ϱ билан қопланади, қатъий қамров учун йўналтирилган яхлитлаш (interval arithmetic) керак.
