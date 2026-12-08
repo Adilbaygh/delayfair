@@ -8,4 +8,4 @@ from .theorem2 import (bounds, per_edge_bounds, price_of_delay_bounds, kappa_bar
 from .simulate import simulate
 from . import generators
 
-__version__ = "1.2.5"
+__version__ = "1.2.6"

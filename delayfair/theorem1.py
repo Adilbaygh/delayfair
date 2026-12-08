@@ -384,7 +384,7 @@ def dinkelbach_mincut(net, T, eps=EPS_SAT, rtol=RTOL_FLOW):
             if Sc.any() and _ratio(net, T, Sc) < lam:
                 best, lam_new = Sc, _ratio(net, T, Sc)
                 break
-        if not lam_new < lam or it > net.J + 2:    # no progress: LP schedule as lower bound
+        if not lam_new < lam or it >= net.J + 2:    # no progress: LP schedule as lower bound
             lp = solve_lp(net, T)
             if lp["status"] == 0:
                 L = max(L, _schedule_lower(net, T, lp["y"]))

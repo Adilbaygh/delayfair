@@ -56,7 +56,7 @@ def fig_price():
     ax.loglog(c["T"], c["old_lo"], ":", color="C2", label=r"$\tau^\star\Lambda_0/T$")
     ax.set_xlabel(r"$T$, days")
     ax.set_ylabel("price of delay")
-    ax.legend(fontsize=6.5)
+    ax.legend(fontsize=8.5)
     ax = axes[1]
     for k, col in (("dynamic", "C1"), ("kinematic", "C0")):
         c = cv[cv.delay == k]

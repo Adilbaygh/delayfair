@@ -9,7 +9,7 @@ if (-not (Test-Path $py)) {
     python -m venv .venv
     & $py -m pip install --upgrade pip
     if (Test-Path "requirements-lock.txt") {
-        & $py -m pip install -r requirements-lock.txt   # pinned versions (paper, v1.2.5)
+        & $py -m pip install -r requirements-lock.txt   # pinned versions (paper, v1.2.6)
     } else {
         & $py -m pip install -r requirements.txt
     }
