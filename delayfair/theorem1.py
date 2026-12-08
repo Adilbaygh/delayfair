@@ -212,23 +212,43 @@ def _expanded_graph(net, T, lam):
     return G, unit
 
 
-RTOL_FLOW = 1e-12   # relative tolerance of the max-flow tests (per arc, unit-free)
-ATOL_FLOW = 1e-13   # absolute floor in normalised units (largest layer capacity <= 1)
+RTOL_FLOW = 1e-12   # relative tolerance of the residual-reachability test (S candidate only)
+ATOL_FLOW = 1e-13   # absolute floor of that test, normalised units (S candidate only)
+EPS_SAT = 1e-12     # requested width of the certified interval, in SATISFACTION units
+FEAS_RTOL = 1e-9    # relative tolerance used to verify capacity/conservation of a flow
+
+
+def _flow_verified(G, flow, rtol=FEAS_RTOL):
+    """Check that `flow` satisfies 0 <= f <= c on every arc and conservation at every
+    inner node of N_T, both up to a relative tolerance."""
+    bal = {}
+    for u, v, d in G.edges(data=True):
+        f = flow[u][v]
+        c = d.get("capacity", np.inf)
+        if f < 0.0 or (c != np.inf and f > c * (1.0 + rtol)):
+            return False
+        bal.setdefault(u, [0.0, 0.0])[1] += f
+        bal.setdefault(v, [0.0, 0.0])[0] += f
+    for x, (fin_, fout) in bal.items():
+        if x in ("s", "t"):
+            continue
+        if abs(fin_ - fout) > rtol * max(fin_, fout):
+            return False
+    return True
 
 
 def _max_flow(net, T, lam, rtol=RTOL_FLOW):
     """One maximum-flow computation in N_T with sink capacities lam * Dhat_j.
 
-    Returns (h, S, deficit):
-      h       = min_S [Phi_T(S) - lam Dhat(S)] in the units of the data;
-      S       = users NOT reachable from the super-source in the residual network,
-                i.e. the sink side of the minimum cut with inclusion-minimal source side
-                = the LARGEST minimiser of Phi_T - lam Dhat (Theorem 1(iii));
-      deficit = users whose sink arc is not saturated (flow < lam Dhat_j (1 - rtol)).
-    Residual capacities are compared with each arc's own capacity (relative test) plus
-    an absolute floor ATOL_FLOW in normalised units (floating-point resolution), so the
-    result does not depend on the scale of the data; demands whose ratio to the largest
-    capacity is below ~1e-12 cannot be resolved and trigger the LP fallback."""
+    Returns a dict
+      h        = min_S [Phi_T(S) - lam Dhat(S)] in the units of the data;
+      S        = users NOT reachable from the super-source in the residual network
+                 (inclusion-minimal source side = LARGEST minimiser of Phi_T - lam Dhat
+                 in exact arithmetic, Theorem 1(iii)); with rtol, ATOL_FLOW > 0 this is
+                 a numerical candidate only;
+      sat      = delivered flow / Dhat_j for every user (satisfaction units);
+      verified = the flow satisfies the network constraints (relative test FEAS_RTOL).
+    If verified, min{1, min_j sat_j} <= lambda*(T) is a certified lower bound."""
     G, unit = _expanded_graph(net, T, lam)
     val, flow = nx.maximum_flow(G, "s", "t",
                                 flow_func=nx.algorithms.flow.boykov_kolmogorov)
@@ -247,58 +267,91 @@ def _max_flow(net, T, lam, rtol=RTOL_FLOW):
             if w not in seen and f > rtol * ref + ATOL_FLOW:
                 seen.add(w); stack.append(w)
     S = np.array([("u", j) not in seen for j in range(net.J)])
-    need = lam * net.Dhat / unit
     got = np.array([flow[("u", j)]["t"] for j in range(net.J)])
-    deficit = got < need * (1.0 - rtol) - ATOL_FLOW
-    return val * unit - lam * net.Dhat.sum(), S, deficit
+    return {"h": val * unit - lam * net.Dhat.sum(), "S": S, "sat": got * unit / net.Dhat,
+            "verified": _flow_verified(G, flow)}
 
 
 def min_g(net, T, lam):
     """h(lam) and the largest minimiser of Phi_T - lam Dhat (one max-flow)."""
-    h, S, _ = _max_flow(net, T, lam)
-    return h, S
+    r = _max_flow(net, T, lam)
+    return r["h"], r["S"]
 
 
-def dinkelbach_mincut(net, T, rtol=RTOL_FLOW):
-    """lambda*, the maximal bottleneck set S* and the number of max-flow calls.
+def _ratio(net, T, S):
+    return phi_T(net, T, S) / net.Dhat[S].sum()
+
+
+def _lp_lower(net, T, rtol=FEAS_RTOL):
+    """Lower bound from the LP solution after checking its constraints (relative
+    test); -inf if the LP failed or its solution violates a capacity."""
+    lp = solve_lp(net, T)
+    if lp["status"] != 0:
+        return -np.inf
+    fin = np.isfinite(net.chat)
+    load = net.B[fin] @ lp["rates"]
+    if np.any(lp["rates"] < 0) or np.any(load > net.chat[fin, None] * (1.0 + rtol)):
+        return -np.inf
+    return float(np.min(lp["y"].sum(axis=1) / net.Dhat))
+
+
+def dinkelbach_mincut(net, T, eps=EPS_SAT, rtol=RTOL_FLOW):
+    """lambda*, a bottleneck set and the number of max-flow calls, with a certified
+    interval in satisfaction units.
 
     The iteration of Theorem 1(iii) without any perturbation of the parameter:
-      lam_0 = Phi_T(J)/Dhat(J);  at lam_k one max-flow gives the per-user saturation
-      test and the largest minimiser S_k (residual reachability).
-      * all sink arcs saturated (relative test)  ->  h(lam_k) = 0, lam_k = lam_bar,
-        S_k = S*  (stop; this flow is also a feasibility certificate of lam_k);
-      * otherwise lam_{k+1} = Phi_T(S_k)/Dhat(S_k) < lam_k.
-    Every value lam_k is the ratio of an explicit set, so lam_bar <= lam_k always; the
-    returned value is certified from below by the saturating flow up to the relative
-    tolerance rtol.  Every max-flow call is counted in `iters` (<= |J| in exact
-    arithmetic).  If rounding prevents progress, the code falls back to the LP."""
+      lam_0 = Phi_T(J)/Dhat(J);  at lam_k one max-flow gives
+        upper bound  lam_k >= lam_bar        (lam_k is the ratio of an explicit set)
+        lower bound  L_k = min_j F_j/Dhat_j  (F = verified feasible flow, L_k <= lam_bar);
+      stop when lam_k - L <= eps max{1, lam_k}; then [min{1,L}, min{1,lam_k}] contains
+      lambda*(T) and has width <= eps (satisfaction units).  Otherwise
+      lam_{k+1} = Phi_T(S)/Dhat(S)
+      for the residual set S (or, only if rounding spoils it, the users with
+      F_j/Dhat_j < lam_k - eps), which is < lam_k.
+    With rtol = ATOL_FLOW = eps = 0 and exact arithmetic this is exactly Theorem 1(iii)
+    (<= |J| max-flows).  In floating point:
+      certified = True   ->  lower <= lambda*(T) <= upper, upper - lower <= eps, and the
+                             returned S satisfies Phi_T(S)/Dhat(S) <= L + eps max{1,L}
+                             (an eps-bottleneck set; a numerical candidate for S*);
+      certified = False  ->  the interval could not be closed (after an LP fallback whose
+                             solution is accepted only if its constraints verify);
+                             `lam` is then the certified lower end.
+    Every max-flow call is counted in `iters`."""
     if np.any(net.tau >= T - TOL):
         return {"lam": 0.0, "ratio": 0.0, "S": None, "iters": 0, "chain": [],
-                "certified": True}
+                "certified": True, "lower": 0.0, "upper": 0.0}
     S = np.ones(net.J, dtype=bool)
-    lam = phi_T(net, T, S) / net.Dhat.sum()
-    it, chain, certified = 0, [int(S.sum())], True
+    lam = _ratio(net, T, S)
+    it, chain, L = 0, [int(S.sum())], 0.0
+    certified = False
     while True:
         it += 1
-        _, Snew, deficit = _max_flow(net, T, lam, rtol)
-        if not deficit.any():                      # h(lam) = 0: lam = lam_bar
-            if Snew.any():
-                S = Snew
+        r = _max_flow(net, T, lam, rtol)
+        if r["verified"]:
+            L = max(L, float(r["sat"].min()))
+        tol = eps * max(1.0, lam)
+        if lam - L <= tol:
+            certified = True
+            Sr = r["S"]
+            if Sr.any() and _ratio(net, T, Sr) <= L + tol:
+                S = Sr
             break
-        if not Snew.any():                         # rounding: unreachable set lost
-            Snew = deficit
-        lam_new = phi_T(net, T, Snew) / net.Dhat[Snew].sum()
-        if not lam_new < lam:                      # rounding: no strict decrease
-            Snew = deficit
-            lam_new = phi_T(net, T, Snew) / net.Dhat[Snew].sum()
-        if not lam_new < lam or it > net.J + 2:    # give up: exact LP fallback
-            lam = solve_lp(net, T)["lam"]
-            certified = False
+        # the residual set S' as in Theorem 1(iii); only if rounding spoils it
+        # (empty or no strict decrease) the users with a satisfaction deficit
+        best, lam_new = None, lam
+        for Sc in (r["S"], r["sat"] < lam - eps):
+            if Sc.any() and _ratio(net, T, Sc) < lam:
+                best, lam_new = Sc, _ratio(net, T, Sc)
+                break
+        if not lam_new < lam or it > net.J + 2:    # no progress: verified LP fallback
+            L = max(min(L, 1.0), _lp_lower(net, T))   # LP value is capped at 1
+            certified = min(1.0, lam) - min(1.0, L) <= eps
             break
-        S, lam = Snew, lam_new
+        S, lam = best, lam_new
         chain.append(int(S.sum()))
-    return {"lam": min(1.0, lam), "ratio": lam, "S": S, "iters": it, "chain": chain,
-            "certified": certified}
+    lo, up = min(1.0, L), min(1.0, lam)
+    return {"lam": up if certified else lo, "ratio": lam, "S": S, "iters": it,
+            "chain": chain, "certified": certified, "lower": lo, "upper": up}
 
 
 # ---------------------------------------------------------------- leximin

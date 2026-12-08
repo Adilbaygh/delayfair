@@ -152,6 +152,24 @@ def check_maxflow_count(n=300):
            "<= |J| by Theorem 1(iii)", {"max calls": worst, "cases calls > |J|": viol}, viol == 0)
 
 
+# ------------------------------------------- B. rev2 re-review: interval certificate
+def check_interval_certificate():
+    cases = [("B1_absolute_floor", [1e-15, 0.9], [1e-14, 1.0], 0.1, [0]),
+             ("B2_near_tie_1e-14", [0.5, 0.5 + 1e-14], [1.0, 1.0], 0.5, [0])]
+    for key, caps, dem, lam, Sx in cases:
+        net = star(2.0, caps, dem)
+        dk = dinkelbach_mincut(net, 1.0)
+        got = sorted(np.nonzero(dk["S"])[0].tolist())
+        ok = (dk["certified"] and dk["lower"] <= lam * (1 + 1e-12)
+              and dk["upper"] >= lam * (1 - 1e-12) and dk["upper"] - dk["lower"] <= 1e-12
+              and set(Sx) <= set(got))
+        record(key, "certified interval in satisfaction units contains lambda* (rev2)",
+               {"lambda*": lam, "S*": Sx},
+               {"lower": dk["lower"], "upper": dk["upper"], "S": got,
+                "certified": bool(dk["certified"])}, ok,
+               "S is an eps-bottleneck set (numerical candidate) below resolution")
+
+
 # ---------------------------------------------------------------- R1. concavity domain
 def check_concavity_domain():
     net = star(np.inf, [1.0], [1.0], delays=[1.0])   # one user, unit cap/demand/delay
@@ -342,6 +360,7 @@ def main():
     check_dinkelbach_scaling()
     check_tied_bottlenecks()
     check_maxflow_count()
+    check_interval_certificate()
     check_concavity_domain()
     check_log_sharpness()
     check_sensitivity_min()

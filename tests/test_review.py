@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from delayfair import (Network, all_subsets, bounds, dinkelbach_mincut, kappa,  # noqa: E402
                        kappa_bar, leximin, rank_f, solve_lp)
 from delayfair.generators import random_tree  # noqa: E402
+from delayfair.theorem1 import phi_T  # noqa: E402
 
 
 def star(head_cap, caps, demands, delays=None, head_delay=0.0):
@@ -134,8 +135,68 @@ def test_demands_spanning_many_orders():
         lb = ratios.min()
         dk = dinkelbach_mincut(net, T)
         assert dk["certified"] and dk["iters"] <= net.J
-        assert dk["ratio"] == pytest.approx(lb, rel=1e-9)
+        assert dk["upper"] - dk["lower"] <= 1e-12
+        lstar = min(1.0, lb)
+        assert dk["lower"] <= lstar * (1 + 1e-12) and dk["upper"] >= lstar * (1 - 1e-12)
         if lb < 1:
+            assert dk["ratio"] == pytest.approx(lb, rel=1e-9)
             Sx = S[ratios <= lb * (1 + 1e-9)].any(axis=0)
             assert dk["S"].tolist() == Sx.tolist()
     assert n_cases >= 40
+
+
+# ------------------------------------- second re-review (rev2): interval certificate
+def test_absolute_floor_counterexample():
+    """D = (1e-14, 1), leaf capacities (1e-15, 0.9): v1.2.0 returned 0.9 with
+    certified=True; the interval certificate must give 0.1 and S* = {1}."""
+    dk = dinkelbach_mincut(two_users([1e-15, 0.9], [1e-14, 1.0]), 1.0)
+    assert dk["certified"]
+    assert dk["lower"] <= 0.1 * (1 + 1e-12) and dk["upper"] >= 0.1 * (1 - 1e-12)
+    assert dk["upper"] - dk["lower"] <= 1e-12
+    assert dk["lam"] == pytest.approx(0.1, rel=1e-12)
+    assert dk["S"].tolist() == [True, False]
+
+
+@pytest.mark.parametrize("d", [1e-16, 1e-14, 1e-12, 1e-9, 1e-6])
+def test_tiny_demand_with_tiny_capacity(d):
+    dk = dinkelbach_mincut(two_users([0.1 * d, 0.9], [d, 1.0]), 1.0)
+    assert dk["certified"] and dk["upper"] - dk["lower"] <= 1e-12
+    assert dk["lower"] <= 0.1 * (1 + 1e-12) <= dk["upper"] * (1 + 2e-12)
+    assert dk["S"].tolist() == [True, False]
+
+
+def test_near_tie_below_resolution_gives_eps_bottleneck_set():
+    """c = (0.5, 0.5 + 1e-14): exact S* = {1}.  Below the requested resolution the
+    returned set is only an eps-bottleneck set (it contains S* and its ratio is within
+    eps of lambda*); exact membership is not claimed."""
+    net = two_users([0.5, 0.5 + 1e-14], [1.0, 1.0])
+    dk = dinkelbach_mincut(net, 1.0)
+    assert dk["certified"] and dk["lower"] <= 0.5 <= dk["upper"]
+    assert dk["upper"] - dk["lower"] <= 1e-12
+    assert dk["S"][0]
+    ratio_S = phi_T(net, 1.0, dk["S"]) / net.Dhat[dk["S"]].sum()
+    assert ratio_S <= dk["lower"] + 1e-12
+
+
+def test_unverified_lp_fallback_is_not_certified(monkeypatch):
+    """If max-flow makes no progress and the LP returns an infeasible point (as some
+    solvers did on the rev2 counterexample: value 0.9, capacity exceeded 9 times), the
+    result must not be certified and `lam` must be the verified lower end."""
+    import delayfair.theorem1 as t1
+    net = two_users([1e-15, 0.9], [1e-14, 1.0])
+    real = t1._max_flow
+
+    def stuck(net_, T_, lam_, rtol=t1.RTOL_FLOW):
+        r = real(net_, T_, lam_, rtol)
+        r["S"] = np.ones(net_.J, dtype=bool)
+        r["sat"] = np.full(net_.J, 0.0)
+        return r
+
+    def bad_lp(net_, T_, **kw):
+        good = real_lp(net_, T_)
+        return dict(good, lam=0.9, rates=good["rates"] * 9.0, y=good["y"] * 9.0)
+    real_lp = t1.solve_lp
+    monkeypatch.setattr(t1, "_max_flow", stuck)
+    monkeypatch.setattr(t1, "solve_lp", bad_lp)
+    dk = t1.dinkelbach_mincut(net, 1.0)
+    assert not dk["certified"] and dk["lam"] == dk["lower"] <= 0.1

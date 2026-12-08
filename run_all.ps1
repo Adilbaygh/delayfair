@@ -8,7 +8,11 @@ if (-not (Test-Path $py)) {
     Write-Host "== 0. .venv yaratilmoqda va paketlar o'rnatilmoqda"
     python -m venv .venv
     & $py -m pip install --upgrade pip
-    & $py -m pip install -r requirements.txt
+    if (Test-Path "requirements-lock.txt") {
+        & $py -m pip install -r requirements-lock.txt   # pinned versions (paper, v1.2.1)
+    } else {
+        & $py -m pip install -r requirements.txt
+    }
 }
 
 function Invoke-Step($title, [string[]]$cmdArgs) {

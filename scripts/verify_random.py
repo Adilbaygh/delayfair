@@ -67,6 +67,8 @@ def one_trial(net, T, rng, full=True):
     r["t_lp"] = time.perf_counter() - t0
     r["err_lp_dink"] = abs(lam - dk["lam"])
     r["dink_iters"] = dk["iters"]
+    r["dink_certified"] = int(dk["certified"])
+    r["dink_width"] = dk["upper"] - dk["lower"]
     r["dink_iters_ok"] = int(dk["iters"] <= net.J)
     r["chain_nested"] = int(all(a > b for a, b in zip(dk["chain"], dk["chain"][1:])))
     # ---- Theorem 2* (e): Lipschitz sensitivity to delay errors
@@ -234,6 +236,8 @@ def main(n_trials=300):
         ("Th1*(d): max |LP - Dinkelbach|", mx("err_lp_dink"), ""),
         ("Th1*(d): max max-flow calls (all counted)", int(df.dink_iters.max()), ""),
         ("Th1*(d): max-flow calls <= |J| (share)", float(df.dink_iters_ok.mean()), ""),
+        ("Th1*(d): certified interval (share)", float(df.dink_certified.mean()), ""),
+        ("Th1*(d): max certified interval width", mx("dink_width"), ""),
         ("Th1*(d): bottleneck chain strictly nested (share)", float(df.chain_nested.mean()), ""),
         ("Th1*(d): max bottleneck set == 1st leximin level (share)", float(np.nanmean(df.lex_match)), ""),
         ("Th1*(d): leximin compared (cases with lambda*<1)", int(df.lex_compared.sum()), ""),
