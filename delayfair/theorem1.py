@@ -353,15 +353,29 @@ def dinkelbach_mincut(net, T, eps=EPS_SAT, rtol=RTOL_FLOW):
     enclosure: the lower end comes from an explicitly feasible schedule and the upper
     end from an explicit set, both evaluated in floating point with the outward
     allowance RND (no directed rounding).
-      certified = True   ->  width <= eps, and the returned S satisfies
-                             Phi_T(S)/Dhat(S) <= L + eps max{1,L}
-                             (an eps-bottleneck set; a numerical candidate for S*);
+      certified = True   ->  the interval is closed: width <= eps;
       certified = False  ->  the interval could not be closed (even with the schedule
                              of the LP solution); `lam` is then the lower end.
+    A closed interval does not by itself verify the returned set (fifth review: with
+    the LP fallback the interval may close through the cap at one while S is still a
+    set with ratio 1.1).  The set is therefore checked separately (Step 6):
+      set_verified = True  ->  Phi_T(S)/Dhat(S) <= L + eps max{1,L}, exact rational
+                               ratio (an eps-bottleneck set; a numerical candidate
+                               for S*);
+    if the check fails and L <= 1, one more max-flow at lam_p = min{1, lam (1 + RND)}
+    gives two further candidates (its residual set and its deficit set, as in Step 5);
+    if the check still fails, S is unresolved (set_verified = False) and the interval
+    is kept.  (L > 1 proves lam_bar > 1, i.e. lambda* = 1: no user is a bottleneck
+    and the uncapped ratio of S is verified only if the uncapped interval is closed.)
+    In exact arithmetic a closed interval with lam_bar <= 1 always yields a verified
+    set after at most this one extra max-flow.
     Every max-flow call is counted in `iters`."""
     if np.any(net.tau >= T):                      # exact: some window is empty
-        return {"lam": 0.0, "ratio": 0.0, "S": None, "iters": 0, "chain": [],
-                "certified": True, "lower": 0.0, "upper": 0.0}
+        # Phi_T = 0 exactly for the users with an empty window, > 0 for every set
+        # containing another user (capacities > 0): the largest minimiser, ratio 0
+        return {"lam": 0.0, "ratio": 0.0, "S": np.asarray(net.tau >= T), "iters": 0,
+                "chain": [], "certified": True, "set_verified": True,
+                "lower": 0.0, "upper": 0.0}
     S = np.ones(net.J, dtype=bool)
     lam = _ratio(net, T, S)
     it, chain, L = 0, [int(S.sum())], 0.0
@@ -392,9 +406,30 @@ def dinkelbach_mincut(net, T, eps=EPS_SAT, rtol=RTOL_FLOW):
             break
         S, lam = best, lam_new
         chain.append(int(S.sum()))
-    lo, up = min(1.0, L), min(1.0, lam * (1.0 + RND))
-    return {"lam": min(1.0, lam) if certified else lo, "ratio": lam, "S": S, "iters": it,
-            "chain": chain, "certified": certified, "lower": lo, "upper": up}
+
+    # Step 6: separate check of the returned set (exact rational ratio, uncapped)
+    def verified(Sc):
+        return bool(Sc.any()) and _ratio(net, T, Sc) <= L + eps * max(1.0, L)
+    set_verified = verified(S)
+    if not set_verified and L <= 1.0:              # one more max-flow at lam_p
+        # (L > 1 proves lam_bar > 1: lambda* = 1 and no set has a ratio <= 1)
+        lam_p = min(1.0, lam * (1.0 + RND))
+        it += 1
+        r = _max_flow(net, T, lam_p, rtol)
+        L = max(L, r["low"])
+        for Sc in (r["S"], r["sat"] < lam_p - eps):    # the first strict decrease,
+            if Sc.any() and _ratio(net, T, Sc) < lam:   # as in Step 5
+                S, lam = Sc, _ratio(net, T, Sc)
+                chain.append(int(S.sum()))
+                break
+        set_verified = verified(S)
+        certified = certified or min(1.0, lam * (1.0 + RND)) - min(1.0, L) <= eps
+    certified = bool(certified)
+    lo, up = float(min(1.0, L)), float(min(1.0, lam * (1.0 + RND)))
+    return {"lam": float(min(1.0, lam)) if certified else lo, "ratio": float(lam), "S": S,
+            "iters": it,
+            "chain": chain, "certified": certified, "set_verified": bool(set_verified),
+            "lower": lo, "upper": up}
 
 
 # ---------------------------------------------------------------- leximin

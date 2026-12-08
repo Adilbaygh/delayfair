@@ -363,6 +363,34 @@ def check_kappa_bar_identity(n=300):
           f"{ties} trials with several tight edges")
 
 
+# ------------------------------------- R7. fifth review: closed interval vs. returned set
+def check_closed_interval_set():
+    """Head 2000; branch of capacity 2d(factor) to A, B (infinite terminal capacities,
+    demands d = 1e-10); C with capacity 1100 and demand 1000; T = 1, no losses/delays.
+    Exactly lambda_bar = factor (ratio of {A, B}) while the ratio of J is 1.1."""
+    d = 1e-10
+    for key, factor in (("R7_set_check_branch_2d", 1.0),
+                        ("R7_set_check_branch_2d(1-4e-13)", 1 - 4e-13)):
+        parent = {"r": None, "h": "r", "ab": "h", "A": "ab", "B": "ab", "C": "h"}
+        cap = {"h": 2000.0, "ab": 2 * d * factor, "A": math.inf, "B": math.inf,
+               "C": 1100.0}
+        one = {k: 1.0 for k in cap}
+        zero = {k: 0.0 for k in cap}
+        net = Network(parent, cap, one, zero, {"A": "A", "B": "B", "C": "C"},
+                      {"A": d, "B": d, "C": 1000.0})
+        lam_ex = Fr(2 * d * factor) / (2 * Fr(d))        # exact, represented floats
+        dk = dinkelbach_mincut(net, 1.0)
+        got = [u for u, s in zip(net.users, dk["S"]) if s]
+        ok = (dk["certified"] and dk["set_verified"] and got == ["A", "B"]
+              and Fr(dk["lower"]) <= lam_ex <= Fr(dk["upper"]))
+        record(key, "a closed interval must not verify S = J (ratio 1.1) (fifth review)",
+               {"lambda_bar": float(lam_ex), "S*": ["A", "B"]},
+               {"lower": dk["lower"], "upper": dk["upper"], "S": got, "ratio": dk["ratio"],
+                "certified": dk["certified"], "set_verified": dk["set_verified"],
+                "max_flows": dk["iters"]}, ok,
+               "v1.2.6 returned S = J, ratio 1.09999999999998, certified")
+
+
 def main():
     check_kappa_bar_probe()
     check_dinkelbach_scaling()
@@ -375,6 +403,7 @@ def main():
     check_warm_start()
     check_unscaled_lp()
     check_kappa_bar_identity()
+    check_closed_interval_set()
     os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
     with open(os.path.join(ROOT, "results", "review_checks.json"), "w", encoding="utf-8") as fh:
         json.dump(OUT, fh, indent=1, default=float)

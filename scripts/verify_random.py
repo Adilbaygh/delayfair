@@ -68,6 +68,7 @@ def one_trial(net, T, rng, full=True):
     r["err_lp_dink"] = abs(lam - dk["lam"])
     r["dink_iters"] = dk["iters"]
     r["dink_certified"] = int(dk["certified"])
+    r["dink_set_verified"] = int(dk["set_verified"])
     r["dink_width"] = dk["upper"] - dk["lower"]
     r["dink_iters_ok"] = int(dk["iters"] <= net.J)
     r["chain_nested"] = int(all(a > b for a, b in zip(dk["chain"], dk["chain"][1:])))
@@ -237,6 +238,11 @@ def main(n_trials=300):
         ("Th1*(d): max max-flow calls (all counted)", int(df.dink_iters.max()), ""),
         ("Th1*(d): max-flow calls <= |J| (share)", float(df.dink_iters_ok.mean()), ""),
         ("Th1*(d): certified interval (share)", float(df.dink_certified.mean()), ""),
+        ("Th1*(d): bottleneck set verified, lambda*<1 (count)",
+         int(df.loc[df.lam < 1 - 1e-9, "dink_set_verified"].sum()),
+         f"of {int((df.lam < 1 - 1e-9).sum())}"),
+        ("Th1*(d): bottleneck set verified, all trials (count)",
+         int(df.dink_set_verified.sum()), f"of {len(df)}"),
         ("Th1*(d): max certified interval width", mx("dink_width"), ""),
         ("Th1*(d): bottleneck chain strictly nested (share)", float(df.chain_nested.mean()), ""),
         ("Th1*(d): max bottleneck set == 1st leximin level (share)", float(np.nanmean(df.lex_match)), ""),

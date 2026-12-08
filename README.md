@@ -37,8 +37,11 @@ python scripts/scaling_and_tightness.py
 
 Ёки ҳаммасини бир буйруқ билан: `powershell -ExecutionPolicy Bypass -File .\run_all.ps1`
 (тестлар, 300 та дарахт, тармоқ, вақт, тақриз текширувлари, мақола расмлари 1–4; seed 20261208 ва 77).
+Қўшимча стресс-тест (run_all'га кирмайди, ~3 дақиқа): `python scripts/stress_set_check.py` —
+Algorithm 1 нинг тўплам текшируви 925 мисолда аниқ рационал жавоб билан солиштирилади
+(`results/stress_set_check.json`).
 
-Текширилган муҳит (v1.2.6): Python 3.13.5, numpy 2.5.5, scipy 1.18.1 (HiGHS 1.12.0),
+Текширилган муҳит (v1.2.7): Python 3.13.5, numpy 2.5.5, scipy 1.18.1 (HiGHS 1.12.0),
 networkx 3.7, pandas 3.1.2, matplotlib 3.11.2, pytest 9.2.0; Windows 10 (x64, AMD).
 Аниқ версиялар: `requirements-lock.txt` (`pip install -r requirements-lock.txt`).
 
@@ -64,6 +67,7 @@ networkx 3.7, pandas 3.1.2, matplotlib 3.11.2, pytest 9.2.0; Windows 10 (x64, AM
 | 1.2.4 | чексиз сиғимлар ҳам аниқ нисбатда аниқ белги сифатида (float'га қайтиш йўқ); `scripts/paper_figures.py` репозиторийда ва `run_all.ps1` да | `test_infinite_terminal_capacity_exact_ratio` |
 | 1.2.5 | статик тор қирралар E*, κ̄ ва T0 (Лемма 3, Теорема 2(iii)) аниқ рационал арифметикада: нисбий 1e-12 толеранс сиғимлари 1/2 ва 1/2+1e-14 бўлган терминалларни бирлаштириб, κ̄=0.5, T0=0 берарди (аниқ қиймат κ̄=0, T0≈5e13) | `test_near_static_tie_exact_kappa_bar_and_T0` |
 | 1.2.6 | Algorithm 1 fallback guard: LP fallback after |J|+2 maximum flows (was |J|+3); larger legend in Fig. 3 | — |
+| 1.2.7 | ёпиқ интервал тўпламни тасдиқламайди: қайтарилган S нинг аниқ нисбати алоҳида текширилади (Step 6, `set_verified`); текширув ўтмаса ва L ≤ 1 бўлса, λ_p = min{1, λ(1+ϱ)} да битта қўшимча max-flow; барибир ўтмаса, S «unresolved». v1.2.6 тармоқ сиғими 2d (d=1e-10) бўлган мисолда ёпиқ интервал билан S=J (нисбат 1.1) қайтарарди, аниқ жавоб S*={A,B}, λ̄=1 | `test_closed_interval_does_not_verify_set` |
 
 Интервал сонли: қуйи учи барча сиғимларни қаноатлантирувчи аниқ жадвалдан, юқори учи аниқ тўплам нисбатидан
 олинади; яхлитлаш ϱ билан қопланади, қатъий қамров учун йўналтирилган яхлитлаш (interval arithmetic) керак.
@@ -89,4 +93,10 @@ delay and the max-min fair allocation.
 * The field `certified` in the code and in the CSV files (`dink_certified`) means only that this
   floating-point interval closed to the tolerance (width ≤ 1e-12); it is not a rigorous certificate.
   In the paper such intervals are called "closed", otherwise "unresolved".
+* A closed interval does not by itself verify the returned bottleneck set (v1.2.7). The field
+  `set_verified` (`dink_set_verified` in the CSV files) reports a separate check of the exact
+  uncapped ratio, Φ_T(S)/D̂(S) ≤ L + 1e-12·max{1, L}; if it fails (after at most one further
+  maximum flow at λ_p = min{1, λ(1+ϱ)}), the scalar interval is kept and the set is unresolved.
+  When L > 1, λ̄ > 1 and λ* = 1: no user is a bottleneck, and the set is verified only if the
+  uncapped interval is closed as well.
 * The representative network in `data/gaj_representative/` is synthetic (design norms), not measured.

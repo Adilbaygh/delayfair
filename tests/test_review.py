@@ -139,6 +139,7 @@ def test_demands_spanning_many_orders():
         lstar = min(1.0, lb)
         assert dk["lower"] <= lstar * (1 + 1e-12) and dk["upper"] >= lstar * (1 - 1e-12)
         if lb < 1:
+            assert dk["set_verified"]
             assert dk["ratio"] == pytest.approx(lb, rel=1e-9)
             Sx = S[ratios <= lb * (1 + 1e-9)].any(axis=0)
             assert dk["S"].tolist() == Sx.tolist()
@@ -201,6 +202,7 @@ def test_unverified_lp_fallback_is_not_certified(monkeypatch):
     monkeypatch.setattr(t1, "solve_lp", bad_lp)
     dk = t1.dinkelbach_mincut(net, 1.0)
     assert not dk["certified"] and dk["lam"] == dk["lower"] <= 0.1
+    assert not dk["set_verified"]          # J (ratio 0.9) is not an eps-bottleneck set
 
 
 # ------------------------------------------ third re-review (rev3): time windows, bounds
@@ -224,7 +226,8 @@ def test_short_positive_window_is_kept(scale):
 
 def test_empty_window_gives_zero():
     net = one_user(1.0, 1.0, 1.0)
-    assert dinkelbach_mincut(net, 1.0)["lam"] == 0.0
+    dk = dinkelbach_mincut(net, 1.0)
+    assert dk["lam"] == 0.0 and dk["S"].tolist() == [True] and dk["set_verified"]
     assert dinkelbach_mincut(net, 1.0 + 2.0 ** -40)["lam"] > 0.0
 
 
@@ -308,3 +311,32 @@ def test_near_static_tie_exact_kappa_bar_and_T0():
     assert asymptotic_threshold(net, exact=True) == Fraction(2251799813685293, 45)
     # the old tolerance-based answer, kept only for comparison
     assert kappa_bar(net, rtol=1e-12)[0] > 0.49
+
+
+# ------------------------------------- fifth review (rev10): set check after closing
+def shared_branch(shared, d=1e-10):
+    """Head 2000; a branch of capacity `shared` to users A, B (terminal capacities
+    infinite, demands d) and user C (capacity 1100, demand 1000); no losses, no delays."""
+    parent = {"r": None, "h": "r", "ab": "h", "A": "ab", "B": "ab", "C": "h"}
+    cap = {"h": 2000.0, "ab": shared, "A": math.inf, "B": math.inf, "C": 1100.0}
+    one = {k: 1.0 for k in cap}
+    zero = {k: 0.0 for k in cap}
+    return Network(parent, cap, one, zero, {"A": "A", "B": "B", "C": "C"},
+                   {"A": d, "B": d, "C": 1000.0})
+
+
+@pytest.mark.parametrize("factor,lam_bar", [(1.0, 1.0), (1 - 4e-13, 0.9999999999996)])
+def test_closed_interval_does_not_verify_set(factor, lam_bar):
+    """Exactly lambda_bar = Phi_T({A,B})/Dhat({A,B}) = factor and S* = {A, B}, while
+    Phi_T(J)/Dhat(J) = 1.1.  v1.2.6 closed the capped interval through the LP fallback
+    and returned S = J with ratio 1.1 (the branch, 2d/U = 1e-13 in normalised units,
+    is never residual).  The set is now checked separately; one more max-flow at
+    lam_p = 1 finds and verifies {A, B}."""
+    from delayfair.theorem1 import _ratio
+    net = shared_branch(2e-10 * factor)
+    dk = dinkelbach_mincut(net, 1.0)
+    assert dk["certified"] and dk["set_verified"]
+    assert dk["S"].tolist() == [True, True, False]
+    assert dk["ratio"] == _ratio(net, 1.0, dk["S"]) == pytest.approx(lam_bar, rel=1e-15)
+    assert dk["lower"] <= lam_bar <= dk["upper"] and dk["upper"] - dk["lower"] <= 1e-12
+    assert dk["iters"] <= net.J
