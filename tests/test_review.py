@@ -181,7 +181,8 @@ def test_near_tie_below_resolution_gives_eps_bottleneck_set():
 def test_unverified_lp_fallback_is_not_certified(monkeypatch):
     """If max-flow makes no progress and the LP returns an infeasible point (as some
     solvers did on the rev2 counterexample: value 0.9, capacity exceeded 9 times), the
-    result must not be certified and `lam` must be the verified lower end."""
+    result must not be certified and `lam` must be the lower end.  The LP schedule is
+    scaled down until every capacity holds, so it can only give a valid lower bound."""
     import delayfair.theorem1 as t1
     net = two_users([1e-15, 0.9], [1e-14, 1.0])
     real = t1._max_flow
@@ -200,3 +201,52 @@ def test_unverified_lp_fallback_is_not_certified(monkeypatch):
     monkeypatch.setattr(t1, "solve_lp", bad_lp)
     dk = t1.dinkelbach_mincut(net, 1.0)
     assert not dk["certified"] and dk["lam"] == dk["lower"] <= 0.1
+
+
+# ------------------------------------------ third re-review (rev3): time windows, bounds
+def one_user(cap, demand, delay):
+    return Network(parent={"r": None, "a": "r"}, cap={"a": cap}, eta={"a": 1.0},
+                   tau={"a": delay}, user_node={"a": "a"}, demand={"a": demand})
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0 ** 30])
+def test_short_positive_window_is_kept(scale):
+    """T = 1, tau = 1 - 2^-31, c = 1, D = 2^-30: lambda* = 1/2 exactly.  v1.2.1 dropped
+    the window (time tolerance 1e-9) and returned a certified 0; the result must not
+    depend on the unit of time."""
+    net = one_user(1.0 / scale, 2.0 ** -30, (1.0 - 2.0 ** -31) * scale)
+    T = scale
+    dk = dinkelbach_mincut(net, T)
+    assert dk["certified"] and dk["lower"] <= 0.5 <= dk["upper"]
+    assert dk["upper"] - dk["lower"] <= 1e-12
+    assert solve_lp(net, T)["lam"] == pytest.approx(0.5, rel=1e-9)
+
+
+def test_empty_window_gives_zero():
+    net = one_user(1.0, 1.0, 1.0)
+    assert dinkelbach_mincut(net, 1.0)["lam"] == 0.0
+    assert dinkelbach_mincut(net, 1.0 + 2.0 ** -40)["lam"] > 0.0
+
+
+def test_schedule_lower_bound_has_no_feasibility_tolerance():
+    """A schedule exceeding a capacity by a relative 5e-10 (constructed probe) must not
+    give a lower bound above the true maximum 0.5."""
+    from delayfair.theorem1 import _schedule_lower, layers
+    net = two_users([0.5, 0.5], [1.0, 1.0])
+    _, ell, _ = layers(net, 1.0)
+    y = np.array([[0.5 * (1 + 5e-10)], [0.5]]) * ell
+    assert _schedule_lower(net, 1.0, y) <= 0.5
+
+
+def test_interval_ordered_on_random_trees():
+    rng = random.Random(5)
+    k = 0
+    while k < 150:
+        net = random_tree(rng.randint(4, 14), rng, head=True, dt=0.05)
+        if not 2 <= net.J <= 10 or net.tau.max() >= 9.9:
+            continue
+        dk = dinkelbach_mincut(net, 10.0)
+        lp = solve_lp(net, 10.0)["lam"]
+        assert dk["certified"] and dk["lower"] <= dk["upper"]
+        assert dk["lower"] <= lp * (1 + 1e-12) and lp <= dk["upper"] * (1 + 1e-12)
+        k += 1

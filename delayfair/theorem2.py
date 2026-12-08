@@ -24,7 +24,7 @@ def per_edge_bounds(net, T):
         low[e] = net.chat[e] / np.sum(net.Dhat[U] / th[U])
         # EDF (per-edge) value: min_k chat_e theta_k / Dhat({i in J(e): theta_i <= theta_k})
         vt = np.unique(th[U])
-        P = np.array([net.Dhat[U][th[U] <= v + TOL].sum() for v in vt])
+        P = np.array([net.Dhat[U][th[U] <= v].sum() for v in vt])
         up[e] = np.min(net.chat[e] * vt / P)
         # gap factor rho_e = 1 + sum_{k<M_e} (1 - vt_k / vt_{k+1})
         rho[e] = 1.0 + np.sum(1.0 - vt[:-1] / vt[1:])
@@ -118,7 +118,7 @@ def full_satisfaction_bracket(net):
             continue
         U = np.nonzero(net.B[e])[0]
         for k in U:
-            Ak = U[net.tau[U] >= net.tau[k] - TOL]
+            Ak = U[net.tau[U] >= net.tau[k]]
             lo = max(lo, net.tau[k] + net.Dhat[Ak].sum() / net.chat[e])
     DJ = net.B @ net.Dhat
     fin = np.isfinite(net.chat)

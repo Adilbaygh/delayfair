@@ -168,6 +168,14 @@ def check_interval_certificate():
                {"lower": dk["lower"], "upper": dk["upper"], "S": got,
                 "certified": bool(dk["certified"])}, ok,
                "S is an eps-bottleneck set (numerical candidate) below resolution")
+    for scale in (1.0, 2.0 ** 30):                 # C1: short positive window (rev3)
+        net = Network(parent={"r": None, "a": "r"}, cap={"a": 1.0 / scale},
+                      eta={"a": 1.0}, tau={"a": (1.0 - 2.0 ** -31) * scale},
+                      user_node={"a": "a"}, demand={"a": 2.0 ** -30})
+        dk = dinkelbach_mincut(net, scale)
+        ok = dk["certified"] and dk["lower"] <= 0.5 <= dk["upper"]
+        record(f"C1_short_window_unit_{scale:g}", "window T - tau = 2^-31 kept (rev3)",
+               0.5, {"lower": dk["lower"], "upper": dk["upper"]}, ok)
 
 
 # ---------------------------------------------------------------- R1. concavity domain

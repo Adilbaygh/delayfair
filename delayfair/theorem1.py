@@ -20,7 +20,7 @@ import numpy as np
 from scipy.optimize import linprog
 from scipy.sparse import coo_matrix
 
-TOL = 1e-9
+TOL = 1e-9   # used only by the progressive filling (Algorithm 2), not for times
 
 
 # ---------------------------------------------------------------- laminar rank
@@ -46,13 +46,13 @@ def layers(net, T, s0=0.0):
     """Breakpoints s0 = vt_0 < vt_1 < ... < vt_M of distinct deadlines > s0,
     lengths ell_m and activity matrix A[m, j] = (theta_j >= vt_m)."""
     th = net.theta(T)
-    vt = np.sort(th[th > s0 + TOL])
-    if len(vt):   # merge deadlines that differ only by round-off
-        keep = np.concatenate([[True], np.diff(vt) > 1e-9 * max(1.0, abs(T))])
-        vt = vt[keep]
+    # exact comparisons: every strictly positive window is kept, only deadlines
+    # that are equal as floating-point numbers are merged (no time tolerance,
+    # so the result does not depend on the unit of time)
+    vt = np.unique(th[th > s0])
     bounds = np.concatenate([[s0], vt])
     ell = np.diff(bounds)
-    A = th[None, :] >= vt[:, None] - TOL
+    A = th[None, :] >= vt[:, None]
     return bounds, ell, A
 
 
@@ -77,7 +77,7 @@ def kappa(net, S):
     fS = rank_f(net, S2)
     out = np.zeros(S2.shape[0])
     for k in range(len(u) - 1):
-        sub = S2 & (net.tau <= u[k] + TOL)[None, :]
+        sub = S2 & (net.tau <= u[k])[None, :]
         out += (u[k + 1] - u[k]) * (fS - rank_f(net, sub))
     return float(out[0]) if single else out
 
@@ -179,7 +179,7 @@ def solve_lp(net, T, s0=0.0, committed=None, lower=None, objective="maxmin",
 
 def lambda_star(net, T, **kw):
     """lambda*(T) via the LP (0 if some tau_j >= T, Theorem 1 (iv))."""
-    if np.any(net.tau >= T - TOL):
+    if np.any(net.tau >= T):
         return 0.0
     return solve_lp(net, T, **kw)["lam"]
 
@@ -214,41 +214,43 @@ def _expanded_graph(net, T, lam):
 
 RTOL_FLOW = 1e-12   # relative tolerance of the residual-reachability test (S candidate only)
 ATOL_FLOW = 1e-13   # absolute floor of that test, normalised units (S candidate only)
-EPS_SAT = 1e-12     # requested width of the certified interval, in SATISFACTION units
-FEAS_RTOL = 1e-9    # relative tolerance used to verify capacity/conservation of a flow
+EPS_SAT = 1e-12     # requested width of the interval, in SATISFACTION units
+RND = 1e-13         # relative rounding allowance applied outward to both interval ends
 
 
-def _flow_verified(G, flow, rtol=FEAS_RTOL):
-    """Check that `flow` satisfies 0 <= f <= c on every arc and conservation at every
-    inner node of N_T, both up to a relative tolerance."""
-    bal = {}
-    for u, v, d in G.edges(data=True):
-        f = flow[u][v]
-        c = d.get("capacity", np.inf)
-        if f < 0.0 or (c != np.inf and f > c * (1.0 + rtol)):
-            return False
-        bal.setdefault(u, [0.0, 0.0])[1] += f
-        bal.setdefault(v, [0.0, 0.0])[0] += f
-    for x, (fin_, fout) in bal.items():
-        if x in ("s", "t"):
-            continue
-        if abs(fin_ - fout) > rtol * max(fin_, fout):
-            return False
-    return True
+def _schedule_lower(net, T, y):
+    """Lower bound on lambda*(T) from a delivery schedule y[j, m] (source-unit volume
+    sent to user j during layer m).
+
+    No feasibility tolerance is used: entries outside the admissible windows and
+    negative entries are set to zero, and the whole schedule is scaled down by
+    s = (1 - RND) min{1, min_(e,m) chat_e ell_m / load_(e,m)}, so that every capacity
+    holds.  The scaled schedule is feasible for the model, and
+    (1 - RND) s min_j sum_m y_jm / Dhat_j  is returned; RND only absorbs the rounding of
+    these few floating-point operations (no directed rounding is used)."""
+    _, ell, A = layers(net, T)
+    y = np.where(A.T, np.maximum(np.asarray(y, float), 0.0), 0.0)
+    fin = np.isfinite(net.chat)
+    load = net.B[fin] @ y
+    cap = net.chat[fin, None] * ell[None, :]
+    pos = load > 0
+    s = min(1.0, float(np.min(cap[pos] / load[pos]))) if pos.any() else 1.0
+    s *= 1.0 - RND
+    return (1.0 - RND) * s * float(np.min(y.sum(axis=1) / net.Dhat))
 
 
 def _max_flow(net, T, lam, rtol=RTOL_FLOW):
     """One maximum-flow computation in N_T with sink capacities lam * Dhat_j.
 
     Returns a dict
-      h        = min_S [Phi_T(S) - lam Dhat(S)] in the units of the data;
-      S        = users NOT reachable from the super-source in the residual network
-                 (inclusion-minimal source side = LARGEST minimiser of Phi_T - lam Dhat
-                 in exact arithmetic, Theorem 1(iii)); with rtol, ATOL_FLOW > 0 this is
-                 a numerical candidate only;
-      sat      = delivered flow / Dhat_j for every user (satisfaction units);
-      verified = the flow satisfies the network constraints (relative test FEAS_RTOL).
-    If verified, min{1, min_j sat_j} <= lambda*(T) is a certified lower bound."""
+      h    = min_S [Phi_T(S) - lam Dhat(S)] in the units of the data;
+      S    = users NOT reachable from the super-source in the residual network
+             (inclusion-minimal source side = LARGEST minimiser of Phi_T - lam Dhat
+             in exact arithmetic, Theorem 1(iii)); with rtol, ATOL_FLOW > 0 this is
+             a numerical candidate only;
+      sat  = delivered flow / Dhat_j for every user (satisfaction units);
+      low  = lower bound on lambda*(T) from the schedule read off the flow
+             (_schedule_lower: scaled to satisfy every capacity, no tolerance)."""
     G, unit = _expanded_graph(net, T, lam)
     val, flow = nx.maximum_flow(G, "s", "t",
                                 flow_func=nx.algorithms.flow.boykov_kolmogorov)
@@ -268,8 +270,15 @@ def _max_flow(net, T, lam, rtol=RTOL_FLOW):
                 seen.add(w); stack.append(w)
     S = np.array([("u", j) not in seen for j in range(net.J)])
     got = np.array([flow[("u", j)]["t"] for j in range(net.J)])
+    _, ell, A = layers(net, T)
+    y = np.zeros((net.J, len(ell)))
+    for j in range(net.J):
+        e = net.user_edge[j]
+        for m in range(len(ell)):
+            if A[m, j]:
+                y[j, m] = flow[("n", e, m)][("u", j)] * unit
     return {"h": val * unit - lam * net.Dhat.sum(), "S": S, "sat": got * unit / net.Dhat,
-            "verified": _flow_verified(G, flow)}
+            "low": _schedule_lower(net, T, y)}
 
 
 def min_g(net, T, lam):
@@ -282,42 +291,31 @@ def _ratio(net, T, S):
     return phi_T(net, T, S) / net.Dhat[S].sum()
 
 
-def _lp_lower(net, T, rtol=FEAS_RTOL):
-    """Lower bound from the LP solution after checking its constraints (relative
-    test); -inf if the LP failed or its solution violates a capacity."""
-    lp = solve_lp(net, T)
-    if lp["status"] != 0:
-        return -np.inf
-    fin = np.isfinite(net.chat)
-    load = net.B[fin] @ lp["rates"]
-    if np.any(lp["rates"] < 0) or np.any(load > net.chat[fin, None] * (1.0 + rtol)):
-        return -np.inf
-    return float(np.min(lp["y"].sum(axis=1) / net.Dhat))
-
-
 def dinkelbach_mincut(net, T, eps=EPS_SAT, rtol=RTOL_FLOW):
-    """lambda*, a bottleneck set and the number of max-flow calls, with a certified
-    interval in satisfaction units.
+    """lambda*, a bottleneck set and the number of max-flow calls, with an interval
+    in satisfaction units.
 
     The iteration of Theorem 1(iii) without any perturbation of the parameter:
       lam_0 = Phi_T(J)/Dhat(J);  at lam_k one max-flow gives
         upper bound  lam_k >= lam_bar        (lam_k is the ratio of an explicit set)
-        lower bound  L_k = min_j F_j/Dhat_j  (F = verified feasible flow, L_k <= lam_bar);
-      stop when lam_k - L <= eps max{1, lam_k}; then [min{1,L}, min{1,lam_k}] contains
-      lambda*(T) and has width <= eps (satisfaction units).  Otherwise
-      lam_{k+1} = Phi_T(S)/Dhat(S)
-      for the residual set S (or, only if rounding spoils it, the users with
-      F_j/Dhat_j < lam_k - eps), which is < lam_k.
-    With rtol = ATOL_FLOW = eps = 0 and exact arithmetic this is exactly Theorem 1(iii)
-    (<= |J| max-flows).  In floating point:
-      certified = True   ->  lower <= lambda*(T) <= upper, upper - lower <= eps, and the
-                             returned S satisfies Phi_T(S)/Dhat(S) <= L + eps max{1,L}
+        lower bound  L_k <= lambda*(T)       (schedule read off the flow, scaled until
+                                              every capacity holds, _schedule_lower);
+      stop when lam_k (1 + RND) - L <= eps max{1, lam_k}; the returned interval
+      [min{1,L}, min{1, lam_k (1 + RND)}] then has width <= eps.  Otherwise
+      lam_{k+1} = Phi_T(S)/Dhat(S) for the residual set S (or, only if rounding spoils
+      it, the users with F_j/Dhat_j < lam_k - eps), which is < lam_k.
+    With rtol = ATOL_FLOW = eps = RND = 0 and exact arithmetic this is exactly
+    Theorem 1(iii) (<= |J| max-flows).  In floating point the interval is a numerical
+    enclosure: the lower end comes from an explicitly feasible schedule and the upper
+    end from an explicit set, both evaluated in floating point with the outward
+    allowance RND (no directed rounding).
+      certified = True   ->  width <= eps, and the returned S satisfies
+                             Phi_T(S)/Dhat(S) <= L + eps max{1,L}
                              (an eps-bottleneck set; a numerical candidate for S*);
-      certified = False  ->  the interval could not be closed (after an LP fallback whose
-                             solution is accepted only if its constraints verify);
-                             `lam` is then the certified lower end.
+      certified = False  ->  the interval could not be closed (even with the schedule
+                             of the LP solution); `lam` is then the lower end.
     Every max-flow call is counted in `iters`."""
-    if np.any(net.tau >= T - TOL):
+    if np.any(net.tau >= T):                      # exact: some window is empty
         return {"lam": 0.0, "ratio": 0.0, "S": None, "iters": 0, "chain": [],
                 "certified": True, "lower": 0.0, "upper": 0.0}
     S = np.ones(net.J, dtype=bool)
@@ -327,10 +325,9 @@ def dinkelbach_mincut(net, T, eps=EPS_SAT, rtol=RTOL_FLOW):
     while True:
         it += 1
         r = _max_flow(net, T, lam, rtol)
-        if r["verified"]:
-            L = max(L, float(r["sat"].min()))
+        L = max(L, r["low"])
         tol = eps * max(1.0, lam)
-        if lam - L <= tol:
+        if lam * (1.0 + RND) - L <= tol:
             certified = True
             Sr = r["S"]
             if Sr.any() and _ratio(net, T, Sr) <= L + tol:
@@ -343,14 +340,16 @@ def dinkelbach_mincut(net, T, eps=EPS_SAT, rtol=RTOL_FLOW):
             if Sc.any() and _ratio(net, T, Sc) < lam:
                 best, lam_new = Sc, _ratio(net, T, Sc)
                 break
-        if not lam_new < lam or it > net.J + 2:    # no progress: verified LP fallback
-            L = max(min(L, 1.0), _lp_lower(net, T))   # LP value is capped at 1
-            certified = min(1.0, lam) - min(1.0, L) <= eps
+        if not lam_new < lam or it > net.J + 2:    # no progress: LP schedule as lower bound
+            lp = solve_lp(net, T)
+            if lp["status"] == 0:
+                L = max(L, _schedule_lower(net, T, lp["y"]))
+            certified = min(1.0, lam * (1.0 + RND)) - min(1.0, L) <= eps
             break
         S, lam = best, lam_new
         chain.append(int(S.sum()))
-    lo, up = min(1.0, L), min(1.0, lam)
-    return {"lam": up if certified else lo, "ratio": lam, "S": S, "iters": it,
+    lo, up = min(1.0, L), min(1.0, lam * (1.0 + RND))
+    return {"lam": min(1.0, lam) if certified else lo, "ratio": lam, "S": S, "iters": it,
             "chain": chain, "certified": certified, "lower": lo, "upper": up}
 
 

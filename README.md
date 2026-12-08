@@ -38,7 +38,7 @@ python scripts/scaling_and_tightness.py
 Ёки ҳаммасини бир буйруқ билан: `powershell -ExecutionPolicy Bypass -File .\run_all.ps1`
 (тестлар, 300 та дарахт, тармоқ, вақт, тақриз текширувлари; seed 20261208 ва 77).
 
-Текширилган муҳит (v1.2.1): Python 3.13.5, numpy 2.5.5, scipy 1.18.1 (HiGHS 1.12.0),
+Текширилган муҳит (v1.2.2): Python 3.13.5, numpy 2.5.5, scipy 1.18.1 (HiGHS 1.12.0),
 networkx 3.7, pandas 3.1.2, matplotlib 3.11.2, pytest 9.2.0; Windows 10 (x64, AMD).
 Аниқ версиялар: `requirements-lock.txt` (`pip install -r requirements-lock.txt`).
 
@@ -51,3 +51,15 @@ networkx 3.7, pandas 3.1.2, matplotlib 3.11.2, pytest 9.2.0; Windows 10 (x64, AM
 `data/gaj/edges.csv` (edge_id, parent_node, child_node, l_m, v_ms, h_m, c_m3s, eta, source)
 ва `data/gaj/users.csv` (user_id, node, D_m3) жойланади ва
 `python scripts/network_study.py data/gaj` юргизилади.
+
+## Версиялар тарихи (Algorithm 1)
+
+| Версия | Ўзгариш | Регрессия тестлари (`tests/test_review.py`) |
+|---|---|---|
+| 1.1.0 | λ(1+ε) параметр силжитиш (хато: D̂=(1e-10,1), ĉ=(1e-11,0.9) да 0.9 қайтарарди, λ*=0.1) | — |
+| 1.2.0 | силжитиш олиб ташланди; қолдиқ графда манбадан етиб бориш (энг катта минимизатор) | `test_review_counterexamples` |
+| 1.2.1 | тўхташ — қондириш улушидаги интервал (абсолют 1e-13 ҳажм чегараси D̂=(1e-14,1) да 0.9 ни қабул қиларди) | `test_absolute_floor_counterexample`, `test_tiny_demand_with_tiny_capacity`, `test_near_tie_below_resolution_gives_eps_bottleneck_set` |
+| 1.2.2 | вақтлар аниқ таққосланади (T−τ=2^-31 ойнаси 1e-9 чегарада йўқоларди); қуйи чегара — сиғимларга мослаб масштабланган жадвалдан, толерантликсиз; ҳар икки учга ϱ=1e-13 яхлитлаш захираси | `test_short_positive_window_is_kept`, `test_schedule_lower_bound_has_no_feasibility_tolerance`, `test_interval_ordered_on_random_trees` |
+
+Интервал сонли: қуйи учи барча сиғимларни қаноатлантирувчи аниқ жадвалдан, юқори учи аниқ тўплам нисбатидан
+олинади; яхлитлаш ϱ билан қопланади, қатъий қамров учун йўналтирилган яхлитлаш (interval arithmetic) керак.
